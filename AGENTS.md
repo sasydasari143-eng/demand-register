@@ -15,3 +15,4 @@ This repository is the shared source for Demand Register changes requested from 
 - Source and release history: https://github.com/sasydasari143-eng/demand-register
 - Latest source tag, APK and release notes: https://github.com/sasydasari143-eng/demand-register/releases/latest
 - Public project site: https://sasydasari143-eng.github.io/demand-register/
+- GitHub Project board: https://github.com/users/sasydasari143-eng/projects/1
