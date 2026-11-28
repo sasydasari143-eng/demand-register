@@ -1,0 +1,3764 @@
+package com.example.demandregistersearch;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.util.Xml;
+import android.view.Gravity;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.*;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.xmlpull.v1.XmlPullParser;
+
+import com.google.firebase.FirebaseApp;
+import com.google.firebase.auth.FirebaseAuth;
+import com.google.firebase.auth.EmailAuthProvider;
+import com.google.firebase.auth.FirebaseUser;
+import com.google.firebase.firestore.DocumentReference;
+import com.google.firebase.firestore.DocumentSnapshot;
+import com.google.firebase.firestore.FieldValue;
+import com.google.firebase.firestore.FieldPath;
+import com.google.firebase.firestore.FirebaseFirestore;
+import com.google.firebase.firestore.ListenerRegistration;
+import com.google.firebase.firestore.QuerySnapshot;
+import com.google.firebase.firestore.WriteBatch;
+import com.google.android.gms.tasks.Task;
+import com.google.android.gms.tasks.Tasks;
+
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.file.Files;
+import java.util.*;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
+import java.util.zip.ZipInputStream;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.nio.charset.StandardCharsets;
+
+public class MainActivity extends Activity {
+    private static final int PICK_XLSX = 4101;
+    private static final int CREATE_FIRESTORE_REPORT = 4102;
+    private static final int PICK_FIRESTORE_XLSX = 4103;
+    private static final String PROFILE_SECRETARY = "profile_secretary";
+    private static final String PROFILE_VILLAGE = "profile_village";
+    private static final String PROFILE_MANDAL = "profile_mandal";
+    private static final String PROFILE_DISTRICT = "profile_district";
+    private static final int SOURCE_EXCEL = 0;
+    private static final int SOURCE_FIRESTORE = 1;
+    private static final int SOURCE_ALL = 2;
+    private static final String PREF_SEARCH_SOURCE = "search_source";
+    private static final String PREF_FIRESTORE_DEMAND_FILTER = "firestore_demand_filter";
+    private static final int CLOUD_IMPORT_BATCH_SIZE = 25;
+    private static final int CLOUD_DELETE_BATCH_SIZE = 20;
+    private static final int CLOUD_HISTORY_DELETE_BATCH_SIZE = 200;
+    private static final int CLOUD_PAYMENT_SYNC_BATCH_SIZE = 200;
+    private static final String FIRESTORE_DELETE_ADMIN_EMAIL = "staff@example.com";
+    private static final String LEGACY_ONLINE_SOURCE_WORKBOOK = "ONLINE DEMAND REGISTER 2026-27 print.xlsx";
+    private static final String BLANK_HEADER_PREFIX = "_blank_header_col_";
+    private final ArrayList<Book> books = new ArrayList<>();
+    private LinearLayout results;
+    private EditText search;
+    private TextView status;
+    private int selectedBook = -1; // -1 means search every uploaded workbook
+    private SharedPreferences prefs;
+    private boolean excelSetupRequired;
+    private int selectedSource = SOURCE_FIRESTORE;
+    private String firestoreDemandFilter = "All";
+    private FirebaseAuth firebaseAuth;
+    private FirebaseFirestore cloudDb;
+    private ListenerRegistration cloudListener;
+    private String cloudListenerDemandFilter = "";
+    private Book cloudBook;
+    private boolean cloudLoading;
+    private static final int FIRESTORE_SEARCH_TERM_MAX_LENGTH = 32;
+    private static final int FIRESTORE_SEARCH_SUBSTRING_LIMIT = 2500;
+    private String activeFirestoreSearch = "";
+    private int firestoreSearchGeneration;
+    private final ArrayList<SearchHit> firestoreSearchHits = new ArrayList<>();
+    private Boolean pendingDemandReport;
+    private String pendingDemandReportType = "";
+    private boolean firebaseConfigured;
+    private String pendingCloudReport = "";
+    private View mainScreenView;
+    private View currentScreenView;
+    private Runnable currentPageBackAction;
+    private View menuScreenView;
+    private View menuExcelStatusCard;
+    private TextView menuExcelStatus;
+    private ProgressBar menuExcelProgress;
+    private String excelUploadStatusText = "";
+    private boolean excelUploadInProgress;
+    private View firestoreImportScreen;
+    private TextView firestoreImportStatus;
+    private TextView firestoreImportUploadButton;
+    private ProgressBar firestoreImportProgress;
+    private CheckBox firestoreImportSelectAll;
+    private final ArrayList<FirestoreImportChoice> firestoreImportChoices = new ArrayList<>();
+    private boolean firestoreImportInProgress;
+    private boolean cloudDeleteInProgress;
+    private boolean firestoreSelectionSync;
+    private LinearLayout firestoreDeleteWorkbookList;
+    private TextView firestoreDeleteStatus;
+    private ProgressBar firestoreDeleteProgress;
+    private TextView firestoreDeleteWorkbookButton;
+    private TextView firestoreDeleteRecordButton;
+    private CheckBox firestoreDeleteSelectAll;
+    private final ArrayList<CloudDeleteRecord> firestoreDeleteRecords = new ArrayList<>();
+    private final HashSet<String> selectedCloudWorkbooks = new HashSet<>();
+    private final HashSet<String> selectedCloudRecordIds = new HashSet<>();
+    private String firestoreDeleteType = "Online";
+    private boolean workbookSelectionSync;
+
+    // Exact 10 fixed column headers specified by user
+    private static final String[] FIXED_COLUMN_NAMES = {
+        "S.NO",
+        "ASMTNo",
+        "House Number",
+        "Owner Name",
+        "Father/Husband name",
+        "Arrears",
+        "House Tax",
+        "Library Cess",
+        "Lighting Tax (5 %)",
+        "Total"
+    };
+    private static final String[] FIXED_COLUMN_NAMES_WITH_MOBILE = {
+        "S.NO",
+        "ASMTNo",
+        "House Number",
+        "Owner Name",
+        "Father/Husband name",
+        "Mobile Number",
+        "Arrears",
+        "House Tax",
+        "Library Cess",
+        "Lighting Tax (5 %)",
+        "Total"
+    };
+
+    private static class Book {
+        String name, file, sourceUri;
+        JSONArray rows;
+        ArrayList<String> headers;
+        boolean firestore;
+        String collectionPath;
+        Book(String n, String f, JSONArray r, ArrayList<String> h) { name=n; file=f; rows=r; headers=h; }
+    }
+
+    private static class SearchHit {
+        final JSONObject record;
+        final Book book;
+        String sourceLabel;
+        SearchHit(JSONObject r, Book b) { record=r; book=b; sourceLabel=""; }
+    }
+
+    private static class FirestoreImportChoice {
+        final Book book;
+        final CheckBox checkbox;
+        final Spinner demandType;
+        FirestoreImportChoice(Book b, CheckBox c, Spinner s) { book=b; checkbox=c; demandType=s; }
+    }
+
+    private static class CloudDeleteRecord {
+        final String id;
+        final String workbook;
+        final String demandType;
+        final String row;
+        final Map<String,Object> fields;
+        CloudDeleteRecord(String documentId, String sourceWorkbook, String type, String sourceRow, Map<String,Object> rowFields) {
+            id=documentId; workbook=sourceWorkbook; demandType=type; row=sourceRow; fields=rowFields;
+        }
+    }
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().setStatusBarColor(Color.rgb(255,255,255));
+        getWindow().setNavigationBarColor(Color.rgb(255,255,255));
+        int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        getWindow().getDecorView().setSystemUiVisibility(flags);
+
+        prefs = getSharedPreferences("uploaded_books", MODE_PRIVATE);
+        selectedSource = prefs.getInt(PREF_SEARCH_SOURCE, SOURCE_FIRESTORE);
+        firestoreDemandFilter = prefs.getString(PREF_FIRESTORE_DEMAND_FILTER,"All");
+        if(!"Online".equals(firestoreDemandFilter) && !"Offline".equals(firestoreDemandFilter) && !"All".equals(firestoreDemandFilter)) firestoreDemandFilter="All";
+        prefs.edit().putString(PREF_FIRESTORE_DEMAND_FILTER,firestoreDemandFilter).apply();
+        // Migrate saved choices once: old 2 was Google Sheet; old 3 was All.
+        if (!prefs.getBoolean("source_choice_migrated_no_google", false)) {
+            if (selectedSource == 2) selectedSource = SOURCE_FIRESTORE;
+            else if (selectedSource == 3) selectedSource = SOURCE_ALL;
+            prefs.edit().putBoolean("source_choice_migrated_no_google", true).apply();
+        }
+        if (selectedSource < SOURCE_EXCEL || selectedSource > SOURCE_ALL) selectedSource = SOURCE_FIRESTORE;
+        prefs.edit().putInt(PREF_SEARCH_SOURCE, selectedSource).apply();
+        initializeFirebaseIfAvailable();
+        loadSavedBooks();
+        if(hasProfile() && (!books.isEmpty() || selectedSource != SOURCE_EXCEL)) buildScreen();
+        else if(hasProfile()) showExcelSetup();
+        else showProfileSetup();
+    }
+
+    private void initializeFirebaseIfAvailable() {
+        try {
+            FirebaseApp app = FirebaseApp.getInstance();
+            firebaseAuth = FirebaseAuth.getInstance(app);
+            cloudDb = FirebaseFirestore.getInstance(app);
+            firebaseConfigured = true;
+        } catch (IllegalStateException notConfigured) {
+            firebaseAuth = null;
+            cloudDb = null;
+            firebaseConfigured = false;
+        }
+    }
+
+    private GradientDrawable shape(int color, int radius, int stroke) {
+        GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(radius);
+        if (stroke != 0) d.setStroke(1, stroke); return d;
+    }
+    private TextView label(String s, int size, int color, boolean bold) {
+        TextView t = new TextView(this); t.setText(s); t.setTextSize(size); t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT, Typeface.BOLD); return t;
+    }
+    private ImageView createEditIcon(){
+        ImageView icon=new ImageView(this); icon.setImageResource(R.drawable.ic_edit);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE); icon.setPadding(dp(9),dp(9),dp(9),dp(9));
+        icon.setBackground(shape(Color.rgb(232,245,237),dp(12),Color.rgb(204,225,211)));
+        icon.setContentDescription("Edit Owner Name and Father/Husband name");
+        icon.setClickable(true); icon.setFocusable(true);
+        return icon;
+    }
+    private ImageView createExcelDeleteIcon(String workbookName){
+        ImageView icon=new ImageView(this); icon.setImageResource(R.drawable.ic_delete);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE); icon.setPadding(dp(10),dp(10),dp(10),dp(10));
+        icon.setBackground(shape(Color.rgb(255,239,239),dp(12),Color.rgb(244,211,211)));
+        icon.setContentDescription("Delete Excel file "+workbookName);
+        icon.setClickable(true); icon.setFocusable(true);
+        return icon;
+    }
+    private int dp(float v) { return (int)(v * getResources().getDisplayMetrics().density + .5f); }
+
+    private void applySafeWindowInsets(View view,int horizontalDp,int minTopDp,int minBottomDp){
+        view.setOnApplyWindowInsetsListener((target,insets)->{
+            int top=Math.max(dp(minTopDp),insets.getSystemWindowInsetTop()+dp(6));
+            int bottom=Math.max(dp(minBottomDp),insets.getSystemWindowInsetBottom()+dp(4));
+            target.setPadding(dp(horizontalDp),top,dp(horizontalDp),bottom);
+            return insets;
+        });
+        view.requestApplyInsets();
+    }
+
+    private boolean hasProfile(){
+        return !prefs.getString(PROFILE_SECRETARY,"").trim().isEmpty()
+                && !prefs.getString(PROFILE_VILLAGE,"").trim().isEmpty()
+                && !prefs.getString(PROFILE_MANDAL,"").trim().isEmpty()
+                && !prefs.getString(PROFILE_DISTRICT,"").trim().isEmpty();
+    }
+
+    private EditText addProfileField(LinearLayout parent,String title,String hint,String value){
+        LinearLayout group=new LinearLayout(this); group.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams groupParams=new LinearLayout.LayoutParams(-1,-2); groupParams.bottomMargin=dp(14);
+        TextView fieldTitle=label(title,14,Color.rgb(46,66,56),true);
+        fieldTitle.setPadding(dp(3),0,dp(3),dp(7)); group.addView(fieldTitle);
+        EditText field=new EditText(this); field.setSingleLine(true); field.setTextSize(16);
+        field.setTextColor(Color.rgb(34,48,41)); field.setHint(hint); field.setHintTextColor(Color.rgb(145,157,150));
+        field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        field.setPadding(dp(16),dp(13),dp(16),dp(13)); field.setBackground(shape(Color.WHITE,dp(16),Color.rgb(218,229,221)));
+        if(value!=null && !value.isEmpty()) field.setText(value);
+        group.addView(field,new LinearLayout.LayoutParams(-1,dp(54)));
+        parent.addView(group,groupParams);
+        return field;
+    }
+
+    private void showProfileSetup(){
+        LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.rgb(244,248,245)); root.setPadding(dp(20),dp(18),dp(20),dp(18));
+        applySafeWindowInsets(root,20,18,18);
+
+        LinearLayout brand=new LinearLayout(this); brand.setOrientation(LinearLayout.HORIZONTAL);
+        brand.setGravity(Gravity.CENTER_VERTICAL); brand.setPadding(dp(4),dp(5),dp(4),dp(18));
+        brand.addView(new PanchayatMarkView(this),new LinearLayout.LayoutParams(dp(48),dp(48)));
+        LinearLayout brandText=new LinearLayout(this); brandText.setOrientation(LinearLayout.VERTICAL);
+        TextView brandTitle=label("గ్రామ పంచాయతీ",18,Color.rgb(24,92,65),true);
+        TextView brandSubtitle=label("ప్రాథమిక వివరాలు",13,Color.rgb(99,116,105),false);
+        brandText.addView(brandTitle); brandText.addView(brandSubtitle);
+        LinearLayout.LayoutParams brandTextParams=new LinearLayout.LayoutParams(0,-2,1); brandTextParams.leftMargin=dp(10);
+        brand.addView(brandText,brandTextParams);
+        ImageView emblem=new ImageView(this); emblem.setImageResource(R.drawable.telangana_emblem);
+        emblem.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        brand.addView(emblem,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        root.addView(brand);
+
+        ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true);
+        LinearLayout form=new LinearLayout(this); form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(2),dp(4),dp(2),dp(14));
+        TextView heading=label("మీ వివరాలు నమోదు చేయండి",21,Color.rgb(32,52,42),true);
+        heading.setPadding(0,dp(3),0,dp(4)); form.addView(heading);
+        TextView intro=label("ఈ వివరాలు యాప్ తెరిచిన ప్రతిసారీ పైభాగంలో కనిపిస్తాయి.",13,Color.rgb(105,120,111),false);
+        intro.setPadding(0,0,0,dp(20)); form.addView(intro);
+
+        EditText secretary=addProfileField(form,"పంచాయతీ కార్యదర్శి పేరు","పేరు నమోదు చేయండి",prefs.getString(PROFILE_SECRETARY,""));
+        EditText village=addProfileField(form,"పనిచేసే గ్రామం పేరు","గ్రామం పేరు నమోదు చేయండి",prefs.getString(PROFILE_VILLAGE,""));
+        EditText mandal=addProfileField(form,"పనిచేసే మండలం పేరు","మండలం పేరు నమోదు చేయండి",prefs.getString(PROFILE_MANDAL,""));
+        EditText district=addProfileField(form,"పనిచేసే జిల్లా పేరు","జిల్లా పేరు నమోదు చేయండి",prefs.getString(PROFILE_DISTRICT,""));
+
+        TextView submit=label("సమర్పించండి",17,Color.WHITE,true); submit.setGravity(Gravity.CENTER);
+        submit.setBackground(shape(Color.rgb(24,105,76),dp(17),0)); submit.setPadding(dp(16),dp(15),dp(16),dp(15));
+        submit.setElevation(dp(2)); form.addView(submit,new LinearLayout.LayoutParams(-1,dp(54)));
+        scroll.addView(form); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        if (mainScreenView != null) showFullScreenPage(root,null);
+        else { currentScreenView=root; setContentView(root); }
+
+        submit.setOnClickListener(v->{
+            String secretaryName=secretary.getText().toString().trim();
+            String villageName=village.getText().toString().trim();
+            String mandalName=mandal.getText().toString().trim();
+            String districtName=district.getText().toString().trim();
+            if(secretaryName.isEmpty()){ secretary.setError("కార్యదర్శి పేరు నమోదు చేయండి"); secretary.requestFocus(); return; }
+            if(villageName.isEmpty()){ village.setError("గ్రామం పేరు నమోదు చేయండి"); village.requestFocus(); return; }
+            if(mandalName.isEmpty()){ mandal.setError("మండలం పేరు నమోదు చేయండి"); mandal.requestFocus(); return; }
+            if(districtName.isEmpty()){ district.setError("జిల్లా పేరు నమోదు చేయండి"); district.requestFocus(); return; }
+            boolean saved=prefs.edit().putString(PROFILE_SECRETARY,secretaryName).putString(PROFILE_VILLAGE,villageName)
+                    .putString(PROFILE_MANDAL,mandalName).putString(PROFILE_DISTRICT,districtName).commit();
+            if(!saved){ Toast.makeText(this,"వివరాలు సేవ్ కాలేదు. మళ్లీ ప్రయత్నించండి.",Toast.LENGTH_LONG).show(); return; }
+            ((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(submit.getWindowToken(),0);
+            continueAfterProfile();
+        });
+    }
+
+    private void continueAfterProfile(){
+        if(selectedSource == SOURCE_FIRESTORE || selectedSource == SOURCE_ALL) buildScreen();
+        else if(books.isEmpty()) showExcelSetup();
+        else buildScreen();
+    }
+
+    private void showExcelSetup(){
+        excelSetupRequired=true;
+        LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER_HORIZONTAL); root.setBackgroundColor(Color.rgb(244,248,245));
+        root.setPadding(dp(22),dp(20),dp(22),dp(20)); applySafeWindowInsets(root,22,20,20);
+
+        LinearLayout brand=new LinearLayout(this); brand.setOrientation(LinearLayout.HORIZONTAL);
+        brand.setGravity(Gravity.CENTER_VERTICAL); brand.setPadding(dp(4),dp(5),dp(4),dp(24));
+        brand.addView(new PanchayatMarkView(this),new LinearLayout.LayoutParams(dp(48),dp(48)));
+        LinearLayout brandText=new LinearLayout(this); brandText.setOrientation(LinearLayout.VERTICAL);
+        brandText.addView(label("గ్రామ పంచాయతీ",18,Color.rgb(24,92,65),true));
+        brandText.addView(label("Excel నమోదు",13,Color.rgb(99,116,105),false));
+        LinearLayout.LayoutParams brandTextParams=new LinearLayout.LayoutParams(0,-2,1); brandTextParams.leftMargin=dp(10);
+        brand.addView(brandText,brandTextParams);
+        ImageView emblem=new ImageView(this); emblem.setImageResource(R.drawable.telangana_emblem);
+        emblem.setScaleType(ImageView.ScaleType.FIT_CENTER); brand.addView(emblem,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        root.addView(brand,new LinearLayout.LayoutParams(-1,-2));
+
+        LinearLayout card=new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(20),dp(22),dp(20),dp(20)); card.setBackground(shape(Color.WHITE,dp(20),Color.rgb(218,229,221)));
+        TextView heading=label("Excel ఫైల్‌ను జోడించండి",21,Color.rgb(32,52,42),true);
+        heading.setGravity(Gravity.CENTER); card.addView(heading);
+        TextView message=label("ప్రొఫైల్ వివరాలు సేవ్ అయ్యాయి. యాప్‌లోకి వెళ్లే ముందు మీ Demand Excel (.xlsx) ఫైల్‌ను ఎంచుకోండి.",15,Color.rgb(92,108,98),false);
+        message.setGravity(Gravity.CENTER); message.setPadding(0,dp(12),0,dp(20)); card.addView(message);
+        TextView choose=label("Excel ఫైల్ ఎంచుకోండి",16,Color.WHITE,true); choose.setGravity(Gravity.CENTER);
+        choose.setPadding(dp(14),dp(15),dp(14),dp(15)); choose.setBackground(shape(Color.rgb(24,105,76),dp(16),0));
+        card.addView(choose,new LinearLayout.LayoutParams(-1,dp(54)));
+        root.addView(card,new LinearLayout.LayoutParams(-1,-2));
+        TextView required=label("Excel source ఎంచుకుంటే ముందుగా మీ ఫైల్ జోడించండి.",13,Color.rgb(105,120,111),false);
+        required.setGravity(Gravity.CENTER); required.setPadding(dp(8),dp(18),dp(8),dp(6)); root.addView(required);
+        TextView useCloud=label("లేదా Firestore Cloud ద్వారా కొనసాగండి",15,Color.rgb(24,92,65),true);
+        useCloud.setGravity(Gravity.CENTER); useCloud.setPadding(dp(12),dp(14),dp(12),dp(14));
+        useCloud.setBackground(shape(Color.WHITE,dp(16),Color.rgb(210,225,215)));
+        root.addView(useCloud,new LinearLayout.LayoutParams(-1,dp(54)));
+        choose.setOnClickListener(v->openPicker());
+        useCloud.setOnClickListener(v->{
+            selectedSource = SOURCE_FIRESTORE;
+            prefs.edit().putInt(PREF_SEARCH_SOURCE, SOURCE_FIRESTORE).apply();
+            excelSetupRequired = false; buildScreen();
+            if (firebaseConfigured) activateFirestoreMode(true); else showFirebaseSetupMessage();
+        });
+        if (mainScreenView != null) showFullScreenPage(root,null);
+        else { currentScreenView=root; setContentView(root); }
+    }
+
+    private void addProfileBanner(LinearLayout root){
+        LinearLayout banner=new LinearLayout(this); banner.setOrientation(LinearLayout.HORIZONTAL);
+        banner.setGravity(Gravity.CENTER_VERTICAL); banner.setPadding(dp(10),dp(10),dp(10),dp(10));
+        banner.setBackground(shape(Color.WHITE,dp(18),Color.rgb(226,234,228)));
+        banner.addView(new PanchayatMarkView(this),new LinearLayout.LayoutParams(dp(46),dp(46)));
+        LinearLayout details=new LinearLayout(this); details.setOrientation(LinearLayout.VERTICAL);
+        TextView village=label("గ్రామ పంచాయతీ: "+prefs.getString(PROFILE_VILLAGE,""),15,Color.rgb(24,92,65),true);
+        TextView secretary=label("కార్యదర్శి: "+prefs.getString(PROFILE_SECRETARY,""),12,Color.rgb(56,73,63),false);
+        TextView location=label("మండలం: "+prefs.getString(PROFILE_MANDAL,"")+"  ·  జిల్లా: "+prefs.getString(PROFILE_DISTRICT,""),12,Color.rgb(90,108,97),false);
+        details.addView(village); details.addView(secretary); details.addView(location);
+        LinearLayout.LayoutParams detailsParams=new LinearLayout.LayoutParams(0,-2,1); detailsParams.leftMargin=dp(9); detailsParams.rightMargin=dp(4);
+        banner.addView(details,detailsParams);
+        ImageView emblem=new ImageView(this); emblem.setImageResource(R.drawable.telangana_emblem);
+        emblem.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        banner.addView(emblem,new LinearLayout.LayoutParams(dp(44),dp(44)));
+        LinearLayout.LayoutParams bannerParams=new LinearLayout.LayoutParams(-1,-2); bannerParams.setMargins(dp(14),dp(12),dp(14),0);
+        root.addView(banner,bannerParams);
+    }
+
+    private class PanchayatMarkView extends View {
+        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        PanchayatMarkView(Context context){ super(context); setContentDescription("పంచాయతీరాజ్ చిహ్నం"); }
+        @Override protected void onDraw(Canvas canvas){
+            super.onDraw(canvas);
+            float scale=Math.min(getWidth(),getHeight())/48f;
+            canvas.save(); canvas.translate((getWidth()-48f*scale)/2f,(getHeight()-48f*scale)/2f); canvas.scale(scale,scale);
+            paint.setStyle(Paint.Style.FILL); paint.setColor(Color.rgb(24,105,76)); canvas.drawCircle(24,24,23,paint);
+            paint.setColor(Color.WHITE);
+            Path roof=new Path(); roof.moveTo(8,19); roof.lineTo(24,9); roof.lineTo(40,19); roof.close(); canvas.drawPath(roof,paint);
+            canvas.drawRect(11,19,37,22,paint);
+            canvas.drawRect(13,22,35,34,paint);
+            paint.setColor(Color.rgb(24,105,76));
+            canvas.drawRect(16,23,18,33,paint); canvas.drawRect(22,23,24,33,paint); canvas.drawRect(28,23,30,33,paint); canvas.drawRect(34,23,36,33,paint);
+            canvas.drawRect(20,28,28,34,paint);
+            paint.setColor(Color.WHITE); canvas.drawRect(9,34,39,37,paint); canvas.drawRect(7,38,41,40,paint);
+            canvas.restore();
+        }
+    }
+
+    private void buildScreen() {
+        LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Color.rgb(248,249,250));
+        applySafeWindowInsets(root,0,4,8);
+        addProfileBanner(root);
+        LinearLayout toolbar = new LinearLayout(this); toolbar.setGravity(Gravity.CENTER_VERTICAL); toolbar.setPadding(dp(14),dp(12),dp(14),dp(12));
+        TextView menu = label("⋮", 30, Color.rgb(35,45,42), true); menu.setGravity(Gravity.CENTER); menu.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
+        toolbar.addView(menu,new LinearLayout.LayoutParams(dp(46),dp(46)));
+        LinearLayout searchBox = new LinearLayout(this); searchBox.setGravity(Gravity.CENTER_VERTICAL); searchBox.setPadding(dp(14),0,dp(6),0); searchBox.setBackground(shape(Color.WHITE,dp(16),Color.rgb(224,229,226)));
+        LinearLayout.LayoutParams searchBoxParams = new LinearLayout.LayoutParams(0,-2,1); searchBoxParams.leftMargin=dp(10); toolbar.addView(searchBox,searchBoxParams);
+        search = new EditText(this); search.setSingleLine(true); search.setTextSize(16); search.setHint("Search name, number or any word"); search.setHintTextColor(Color.rgb(145,151,148)); search.setBackgroundColor(Color.TRANSPARENT); search.setPadding(0,dp(14),0,dp(14)); search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchBox.addView(search,new LinearLayout.LayoutParams(0,-2,1));
+        TextView go = label("⌕",28,Color.WHITE,true); go.setGravity(Gravity.CENTER); go.setBackground(shape(Color.rgb(24,105,76),dp(12),0));
+        searchBox.addView(go,new LinearLayout.LayoutParams(dp(44),dp(44)));
+        root.addView(toolbar);
+
+        status = label("",13,Color.rgb(95,105,100),false); status.setPadding(dp(18),dp(3),dp(18),dp(8)); status.setVisibility(View.GONE); root.addView(status);
+        ScrollView scroll = new ScrollView(this); results = new LinearLayout(this); results.setOrientation(LinearLayout.VERTICAL); results.setPadding(dp(14),dp(4),dp(14),dp(20)); scroll.addView(results);
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        TextView footer=label("Copyright © Designed by D Praveen Kumar, Mobile Number 990859 5543",12,Color.rgb(91,108,99),false);
+        footer.setGravity(Gravity.CENTER); footer.setPadding(dp(12),dp(9),dp(12),dp(9));
+        footer.setBackgroundColor(Color.WHITE); footer.setMinimumHeight(dp(42));
+        root.addView(footer,new LinearLayout.LayoutParams(-1,-2));
+        mainScreenView = root;
+        currentScreenView = root;
+        currentPageBackAction = null;
+        setContentView(root);
+
+        menu.setOnClickListener(v -> showMenu());
+        go.setOnClickListener(v -> runSearch());
+        search.setOnEditorActionListener((v, action, event) -> { if(action==EditorInfo.IME_ACTION_SEARCH){ runSearch(); return true;} return false; });
+        status.setText(String.format(Locale.ROOT, "%d Excel file(s) ready", books.size()));
+        if (selectedSource == SOURCE_FIRESTORE || selectedSource == SOURCE_ALL) {
+            status.setVisibility(View.VISIBLE);
+            status.setText(selectedSource == SOURCE_ALL ? "All sources · Excel + Firestore · Firestore filter: "+firestoreDemandFilter : "Firebase Firestore · "+firestoreDemandFilter+" demand");
+            if (firebaseConfigured) activateFirestoreMode(false);
+        }
+    }
+
+    private void showFullScreenPage(View page, Runnable onBack) {
+        currentScreenView = page;
+        currentPageBackAction = onBack;
+        setContentView(page);
+    }
+
+    private void returnToMainScreen() {
+        Runnable onBack = currentPageBackAction;
+        currentPageBackAction = null;
+        if (onBack != null) onBack.run();
+        if (mainScreenView != null) {
+            currentScreenView = mainScreenView;
+            setContentView(mainScreenView);
+        }
+    }
+
+    @Override public void onBackPressed() {
+        if (mainScreenView != null && currentScreenView != null && currentScreenView != mainScreenView) {
+            returnToMainScreen();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    private void selectSource(int next, boolean promptForLogin) {
+        if (next < SOURCE_EXCEL || next > SOURCE_ALL) return;
+        boolean changed = next != selectedSource;
+        selectedSource = next;
+        prefs.edit().putInt(PREF_SEARCH_SOURCE, selectedSource).apply();
+        if (changed && results != null) results.removeAllViews();
+        if (selectedSource == SOURCE_EXCEL) {
+            stopFirestoreListener();
+            if (books.isEmpty()) { showExcelSetup(); return; }
+            status.setVisibility(View.VISIBLE);
+            status.setText(String.format(Locale.ROOT, "Excel selected · %d file(s) ready", books.size()));
+        } else if (selectedSource == SOURCE_FIRESTORE) {
+            status.setVisibility(View.VISIBLE);
+            status.setText("Firebase Firestore · "+firestoreDemandFilter+" demand");
+            activateFirestoreMode(promptForLogin);
+        } else {
+            status.setVisibility(View.VISIBLE);
+            status.setText("All sources · Excel + Firestore · Firestore filter: "+firestoreDemandFilter);
+            activateFirestoreMode(false);
+        }
+        if (search != null && !search.getText().toString().trim().isEmpty()) runSearch();
+    }
+
+    private void addMenuSection(LinearLayout panel, String title) {
+        addMenuSection(panel,title,Color.rgb(113,128,119));
+    }
+
+    private void addMenuSection(LinearLayout panel, String title, int color) {
+        TextView section = label(title, 14, color, true);
+        section.setPadding(0, dp(12), 0, dp(4));
+        panel.addView(section);
+        View divider = new View(this);
+        divider.setBackgroundColor(color == Color.rgb(24,105,76) ? Color.rgb(198,224,208) : Color.rgb(231, 237, 233));
+        panel.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
+    }
+
+    private TextView addMenuItem(LinearLayout panel, String text, Runnable action) {
+        TextView item = label(text, 15, Color.rgb(43, 66, 54), true);
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setPadding(dp(10), dp(9), dp(10), dp(9));
+        item.setBackground(shape(Color.WHITE, dp(10), Color.rgb(235, 240, 236)));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(5);
+        panel.addView(item, params);
+        item.setOnClickListener(v -> action.run());
+        return item;
+    }
+
+    private boolean isMenuScreenOpen() {
+        return menuScreenView != null && currentScreenView == menuScreenView;
+    }
+
+    private void updateMenuExcelStatus() {
+        if (menuExcelStatusCard != null) {
+            menuExcelStatusCard.setVisibility(excelUploadStatusText.isEmpty() && !excelUploadInProgress ? View.GONE : View.VISIBLE);
+        }
+        if (menuExcelStatus != null) {
+            menuExcelStatus.setText(excelUploadStatusText);
+            menuExcelStatus.setVisibility(excelUploadStatusText.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (menuExcelProgress != null) {
+            menuExcelProgress.setVisibility(excelUploadInProgress ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void showMenu() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(Color.rgb(248,249,250));
+        applySafeWindowInsets(page,0,4,8);
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(14),dp(12),dp(14),dp(12));
+        TextView back = label("‹", 34, Color.rgb(35,45,42), true);
+        back.setGravity(Gravity.CENTER);
+        back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
+        header.addView(back,new LinearLayout.LayoutParams(dp(46),dp(46)));
+        TextView heading = label("మెనూ / సెక్షన్లు", 20, Color.rgb(25,75,52), true);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0,-2,1);
+        titleParams.leftMargin=dp(12); header.addView(heading,titleParams);
+        page.addView(header);
+        back.setOnClickListener(v -> returnToMainScreen());
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(18), dp(8), dp(18), dp(18));
+
+        addMenuSection(panel, "డేటా సోర్స్");
+        addMenuItem(panel, (selectedSource == SOURCE_EXCEL ? "✓  " : "   ") + "Excel files", () -> { returnToMainScreen(); selectSource(SOURCE_EXCEL, false); });
+        addMenuItem(panel, (selectedSource == SOURCE_FIRESTORE ? "✓  " : "   ") + "Firebase / Firestore", () -> { returnToMainScreen(); selectSource(SOURCE_FIRESTORE, true); });
+        addMenuItem(panel, (selectedSource == SOURCE_ALL ? "✓  " : "   ") + "All sources", () -> { returnToMainScreen(); selectSource(SOURCE_ALL, false); });
+
+        addMenuSection(panel, "FIRESTORE DEMAND SOURCE");
+        addMenuItem(panel, ("Online".equals(firestoreDemandFilter) ? "✓  " : "   ")+"Online Demand", () -> selectFirestoreDemandFilter("Online"));
+        addMenuItem(panel, ("Offline".equals(firestoreDemandFilter) ? "✓  " : "   ")+"Offline Demand", () -> selectFirestoreDemandFilter("Offline"));
+        addMenuItem(panel, ("All".equals(firestoreDemandFilter) ? "✓  " : "   ")+"All (Online + Offline)", () -> selectFirestoreDemandFilter("All"));
+
+        addMenuSection(panel, "రిపోర్ట్స్", Color.rgb(24,105,76));
+        addMenuItem(panel, "▤  Paid List", () -> showDemandReport(true));
+        addMenuItem(panel, "▤  Unpaid List", () -> showDemandReport(false));
+
+        addMenuSection(panel, "EXCEL FILES");
+        addMenuItem(panel, "＋  Add Excel file", this::openPicker);
+        LinearLayout uploadStatusCard = new LinearLayout(this);
+        menuExcelStatusCard = uploadStatusCard;
+        uploadStatusCard.setOrientation(LinearLayout.HORIZONTAL);
+        uploadStatusCard.setGravity(Gravity.CENTER_VERTICAL);
+        uploadStatusCard.setPadding(dp(12),dp(8),dp(12),dp(8));
+        uploadStatusCard.setBackground(shape(Color.rgb(242,248,244),dp(12),Color.rgb(215,230,219)));
+        LinearLayout.LayoutParams uploadStatusParams = new LinearLayout.LayoutParams(-1,-2);
+        uploadStatusParams.topMargin=dp(7); panel.addView(uploadStatusCard,uploadStatusParams);
+        menuExcelProgress = new ProgressBar(this);
+        menuExcelProgress.setIndeterminate(true);
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(dp(22),dp(22));
+        progressParams.rightMargin=dp(10); uploadStatusCard.addView(menuExcelProgress,progressParams);
+        menuExcelStatus = label(excelUploadStatusText,13,Color.rgb(45,75,55),false);
+        uploadStatusCard.addView(menuExcelStatus,new LinearLayout.LayoutParams(0,-2,1));
+        uploadStatusCard.setVisibility(excelUploadStatusText.isEmpty() && !excelUploadInProgress ? View.GONE : View.VISIBLE);
+        updateMenuExcelStatus();
+        if (books.isEmpty()) {
+            TextView none = label("ఇంకా Excel ఫైళ్లు జోడించలేదు", 13, Color.GRAY, false);
+            none.setPadding(dp(8), dp(8), dp(8), dp(4)); panel.addView(none);
+        } else {
+            LinearLayout filesGroup = new LinearLayout(this);
+            filesGroup.setOrientation(LinearLayout.VERTICAL);
+            ArrayList<RadioButton> fileRadios=new ArrayList<>();
+            RadioButton allFiles = new RadioButton(this);
+            allFiles.setText("All uploaded Excel files"); allFiles.setTextSize(14);
+            allFiles.setChecked(selectedBook == -1); fileRadios.add(allFiles); filesGroup.addView(allFiles);
+            allFiles.setOnClickListener(v -> {
+                for(RadioButton radio:fileRadios) radio.setChecked(radio==allFiles);
+                selectSource(SOURCE_EXCEL, false); selectedBook = -1;
+                status.setVisibility(View.VISIBLE); status.setText("Excel: అన్ని ఫైళ్లలో వెతుకుతున్నాం");
+                if (search != null && !search.getText().toString().trim().isEmpty()) runSearch();
+                returnToMainScreen();
+            });
+            for (int i = 0; i < books.size(); i++) {
+                final int index = i; Book book = books.get(i);
+                LinearLayout fileRow=new LinearLayout(this);
+                fileRow.setOrientation(LinearLayout.HORIZONTAL);
+                fileRow.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams fileRowParams=new LinearLayout.LayoutParams(-1,-2);
+                fileRowParams.topMargin=dp(2); filesGroup.addView(fileRow,fileRowParams);
+                RadioButton choice = new RadioButton(this);
+                choice.setText(book.name); choice.setTextSize(13); choice.setChecked(selectedBook == i);
+                fileRadios.add(choice);
+                fileRow.addView(choice,new LinearLayout.LayoutParams(0,-2,1));
+                choice.setOnClickListener(v -> {
+                    for(RadioButton radio:fileRadios) radio.setChecked(radio==choice);
+                    selectSource(SOURCE_EXCEL, false); selectedBook = index;
+                    status.setVisibility(View.VISIBLE); status.setText("Excel: " + book.name);
+                    if (search != null && !search.getText().toString().trim().isEmpty()) runSearch();
+                    returnToMainScreen();
+                });
+                ImageView delete=createExcelDeleteIcon(book.name);
+                LinearLayout.LayoutParams deleteParams=new LinearLayout.LayoutParams(dp(42),dp(42));
+                deleteParams.leftMargin=dp(4); fileRow.addView(delete,deleteParams);
+                delete.setOnClickListener(v->confirmDeleteBook(index));
+            }
+            panel.addView(filesGroup);
+        }
+
+        addMenuSection(panel, "FIREBASE / FIRESTORE");
+        TextView cloudAccount = label(firebaseAuth != null && firebaseAuth.getCurrentUser() != null
+                ? "Firebase ఖాతా: " + firebaseAuth.getCurrentUser().getEmail() + " · Sign out"
+                : "Firebase ఖాతాతో Sign in", 14, Color.rgb(48, 81, 65), true);
+        cloudAccount.setPadding(dp(8), dp(10), dp(8), dp(8)); panel.addView(cloudAccount);
+        cloudAccount.setOnClickListener(v -> {
+            returnToMainScreen();
+            if (firebaseAuth != null && firebaseAuth.getCurrentUser() != null) {
+                firebaseAuth.signOut(); stopFirestoreListener(); cloudBook = null;
+                Toast.makeText(this, "Firebase నుంచి సైన్ అవుట్ అయ్యారు", Toast.LENGTH_SHORT).show();
+            } else activateFirestoreMode(true);
+        });
+        addMenuItem(panel, "☁  Excel ఫైల్‌ను Firestore‌కు upload చేయండి", this::showFirestoreImportPicker);
+        addMenuItem(panel, "🗑  Firestore Cloud Sync Delete", this::openFirestoreDeleteAuthentication);
+        addMenuItem(panel, "⟳  Firestore records refresh చేయండి", () -> {
+            returnToMainScreen();
+            selectSource(SOURCE_FIRESTORE, false); stopFirestoreListener(); activateFirestoreMode(true);
+        });
+        addMenuItem(panel, "⬇  Firestore records CSVగా export చేయండి", () -> { returnToMainScreen(); exportFirestoreReport(); });
+
+        addMenuSection(panel, "ఇతర సెట్టింగ్స్");
+        addMenuItem(panel, "✎  కార్యదర్శి వివరాలు మార్చండి", () -> { returnToMainScreen(); showProfileSetup(); });
+
+        ScrollView scroll = new ScrollView(this); scroll.addView(panel);
+        page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        menuScreenView = page;
+        showFullScreenPage(page,null);
+    }
+
+    private AlertDialog activeBooksDialog;
+
+    private void selectExcelSource() {
+        if (selectedSource != SOURCE_EXCEL) {
+            selectedSource = SOURCE_EXCEL;
+            prefs.edit().putInt(PREF_SEARCH_SOURCE, SOURCE_EXCEL).apply();
+            stopFirestoreListener();
+        }
+    }
+
+    private void selectFirestoreDemandFilter(String filter){
+        firestoreDemandFilter=filter;
+        prefs.edit().putString(PREF_FIRESTORE_DEMAND_FILTER,filter).apply();
+        returnToMainScreen();
+        if(results!=null) results.removeAllViews();
+        selectSource(SOURCE_FIRESTORE,true);
+    }
+
+    private void activateFirestoreMode(boolean promptForLogin) {
+        if (!firebaseConfigured || firebaseAuth == null || cloudDb == null) {
+            initializeFirebaseIfAvailable();
+        }
+        if (!firebaseConfigured || firebaseAuth == null || cloudDb == null) {
+            showFirebaseSetupMessage();
+            return;
+        }
+        FirebaseUser user = firebaseAuth.getCurrentUser();
+        if (user == null) {
+            if (promptForLogin) showCloudLoginDialog();
+            else status.setText("Firestore ఎంచుకున్నారు · క్లౌడ్ ఖాతాతో సైన్ ఇన్ చేయండి");
+            return;
+        }
+        startFirestoreListener();
+    }
+
+    private void showFirebaseSetupMessage() {
+        new AlertDialog.Builder(this)
+                .setTitle("Firebase సెటప్ అవసరం")
+                .setMessage("ఈ ప్రాజెక్ట్‌కు చెందిన google-services.json ఫైల్‌ను app ఫోల్డర్‌లో జోడించిన తర్వాత Firestore ఉపయోగించవచ్చు. Firebase Authentication, Firestore Database, మరియు సురక్షిత Firestore Rules కూడా సెటప్ చేయాలి.")
+                .setPositiveButton("సరే", null)
+                .show();
+    }
+
+    private void showCloudLoginDialog() {
+        showCloudLoginDialog(null);
+    }
+
+    private void showCloudLoginDialog(Runnable onSignedIn) {
+        if (!firebaseConfigured || firebaseAuth == null) { showFirebaseSetupMessage(); return; }
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(10), dp(20), dp(4));
+        EditText email = addEditNameField(form, "అనుమతించిన Email ID", "");
+        email.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        EditText password = addEditNameField(form, "Password", "");
+        password.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        TextView note = label("Firebase Authentication‌లో ముందుగా సృష్టించిన యూజర్ వివరాలు వాడండి.", 12, Color.rgb(95, 105, 100), false);
+        note.setPadding(0, dp(8), 0, dp(2)); form.addView(note);
+        final boolean[] signInSucceeded = {false};
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Firestore Sign in")
+                .setView(form).setNegativeButton("రద్దు", null).setPositiveButton("Sign in", null).create();
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String address = email.getText().toString().trim();
+            String secret = password.getText().toString();
+            if (address.isEmpty() || secret.isEmpty()) {
+                Toast.makeText(this, "Email మరియు Password నమోదు చేయండి", Toast.LENGTH_SHORT).show(); return;
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+            firebaseAuth.signInWithEmailAndPassword(address, secret).addOnCompleteListener(this, task -> {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                if (task.isSuccessful()) {
+                    signInSucceeded[0] = true;
+                    dialog.dismiss();
+                    status.setVisibility(View.VISIBLE);
+                    status.setText("Firestore‌కు కనెక్ట్ అవుతోంది...");
+                    startFirestoreListener();
+                    if (pendingDemandReport != null && !pendingDemandReportType.isEmpty()) {
+                        boolean requestedPaidReport = pendingDemandReport;
+                        String requestedType = pendingDemandReportType;
+                        pendingDemandReport = null;
+                        pendingDemandReportType = "";
+                        loadFirestoreDemandReport(requestedPaidReport, requestedType);
+                    } else if (onSignedIn != null) {
+                        onSignedIn.run();
+                    }
+                } else {
+                    Toast.makeText(this, "Sign in కాలేదు: " + (task.getException() == null ? "ఖాతా లేదా పాస్‌వర్డ్‌ను తనిఖీ చేయండి" : task.getException().getLocalizedMessage()), Toast.LENGTH_LONG).show();
+                }
+            });
+        }));
+        dialog.setOnDismissListener(d -> {
+            if (!signInSucceeded[0] && pendingDemandReport != null) {
+                pendingDemandReport = null;
+                pendingDemandReportType = "";
+            }
+        });
+        dialog.show();
+    }
+
+    private String panchayatKey() {
+        String district = prefs.getString(PROFILE_DISTRICT, "").trim().toLowerCase(Locale.ROOT);
+        String mandal = prefs.getString(PROFILE_MANDAL, "").trim().toLowerCase(Locale.ROOT);
+        String village = prefs.getString(PROFILE_VILLAGE, "").trim().toLowerCase(Locale.ROOT);
+        return sha256Hex(district + "|" + mandal + "|" + village).substring(0, 40);
+    }
+
+    private String firestoreRecordsPath() { return "panchayats/" + panchayatKey() + "/records"; }
+
+    private String sha256Hex(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder out = new StringBuilder();
+            for (byte b : digest) out.append(String.format(Locale.ROOT, "%02x", b));
+            return out.toString();
+        } catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    private void startFirestoreListener() {
+        if (cloudDb == null || firebaseAuth == null || firebaseAuth.getCurrentUser() == null) return;
+        firestoreSearchGeneration++;
+        String path = firestoreRecordsPath();
+        boolean pathChanged = cloudBook == null || !path.equals(cloudBook.collectionPath);
+        boolean filterChanged = !firestoreDemandFilter.equals(cloudListenerDemandFilter);
+        if (cloudListener != null) { cloudListener.remove(); cloudListener = null; }
+        if (pathChanged) {
+            cloudBook = new Book("Firestore Cloud", null, new JSONArray(), new ArrayList<>());
+            cloudBook.firestore = true;
+            cloudBook.collectionPath = path;
+            firestoreSearchHits.clear();
+            activeFirestoreSearch = "";
+        }
+        if (filterChanged) {
+            firestoreSearchGeneration++;
+            firestoreSearchHits.clear();
+            activeFirestoreSearch = "";
+            if (cloudBook != null) cloudBook.rows = new JSONArray();
+        }
+        cloudListenerDemandFilter=firestoreDemandFilter;
+        cloudLoading = false;
+        status.setVisibility(View.VISIBLE);
+        status.setText("Firestore సిద్ధంగా ఉంది · వెతికినప్పుడే సరిపడే రికార్డులు తెస్తుంది");
+    }
+
+    private void stopFirestoreListener() {
+        if (cloudListener != null) { cloudListener.remove(); cloudListener = null; }
+        cloudListenerDemandFilter="";
+        cloudLoading = false;
+        firestoreSearchGeneration++;
+        firestoreSearchHits.clear();
+        activeFirestoreSearch = "";
+    }
+
+    private JSONObject firestoreDocumentToRow(DocumentSnapshot document) {
+        Map<String, Object> fields = (Map<String, Object>) document.get("fields");
+        Object rawHeaders = document.get("headers");
+        ArrayList<String> recordHeaders = new ArrayList<>();
+        if (rawHeaders instanceof List) for (Object header : (List<?>) rawHeaders) {
+            String name = String.valueOf(header);
+            if (!recordHeaders.contains(name)) recordHeaders.add(name);
+        }
+        JSONObject row = new JSONObject();
+        if (fields != null) for (Map.Entry<String, Object> entry : fields.entrySet()) {
+            try { row.put(entry.getKey(), entry.getValue() == null ? "" : String.valueOf(entry.getValue())); } catch (Exception ignored) {}
+            if (!recordHeaders.contains(entry.getKey())) recordHeaders.add(entry.getKey());
+        }
+        try {
+            row.put("_headers", new JSONArray(recordHeaders));
+            row.put("_firestoreId", document.getId());
+            row.put("_row", document.getLong("sourceRow") == null ? "" : String.valueOf(document.getLong("sourceRow")));
+            row.put("_sheet", document.getLong("sourceSheet") == null ? 0 : document.getLong("sourceSheet"));
+            row.put("_sourceWorkbook", document.getString("sourceWorkbook") == null ? "Firestore record" : document.getString("sourceWorkbook"));
+            row.put("_demandType", document.getString("demandType") == null ? "Online" : document.getString("demandType"));
+        } catch (Exception ignored) {}
+        return row;
+    }
+
+    private void rebuildCloudBookFromSearchHits() {
+        if (cloudBook == null) {
+            cloudBook = new Book("Firestore Cloud", null, new JSONArray(), new ArrayList<>());
+            cloudBook.firestore = true;
+            cloudBook.collectionPath = firestoreRecordsPath();
+        }
+        JSONArray rows = new JSONArray();
+        LinkedHashSet<String> allHeaders = new LinkedHashSet<>();
+        for (SearchHit hit : firestoreSearchHits) {
+            rows.put(hit.record);
+            for (String header : headersForRecord(hit.book, hit.record)) allHeaders.add(header);
+        }
+        cloudBook.rows = rows;
+        cloudBook.headers = new ArrayList<>(allHeaders);
+    }
+
+    private LinearLayout createFirestoreDeletePage(String title, Runnable backAction) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(Color.rgb(247,250,248));
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbar.setOrientation(LinearLayout.HORIZONTAL);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setPadding(dp(14),dp(12),dp(14),dp(12));
+        TextView back = label("‹",34,Color.rgb(35,45,42),true);
+        back.setGravity(Gravity.CENTER);
+        back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
+        toolbar.addView(back,new LinearLayout.LayoutParams(dp(46),dp(46)));
+        TextView heading = label(title,19,Color.rgb(25,75,52),true);
+        LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(0,-2,1);
+        headingParams.leftMargin = dp(12);
+        toolbar.addView(heading,headingParams);
+        page.addView(toolbar);
+        back.setOnClickListener(v -> backAction.run());
+        return page;
+    }
+
+    private TextView createFirestoreDeleteButton(String text, boolean primary) {
+        TextView button = label(text,15,primary ? Color.WHITE : Color.rgb(34,75,53),true);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(12),dp(12),dp(12),dp(12));
+        button.setBackground(shape(primary ? Color.rgb(24,105,76) : Color.WHITE,dp(13),Color.rgb(205,220,210)));
+        return button;
+    }
+
+    private void openFirestoreDeleteAuthentication() {
+        if (cloudDeleteInProgress || firestoreImportInProgress) {
+            Toast.makeText(this, "ప్రస్తుత ఫైర్‌స్టోర్ పని పూర్తయ్యాక మళ్లీ ప్రయత్నించండి", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!firebaseConfigured || firebaseAuth == null || cloudDb == null) {
+            showFirebaseSetupMessage();
+            return;
+        }
+        LinearLayout page = createFirestoreDeletePage("Firestore Cloud Delete", this::returnToMainScreen);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20),dp(12),dp(20),dp(16));
+        TextView message = label("డిలీట్ నిర్వహణకు అధీకృత Firebase ఖాతాతో మళ్లీ లాగిన్ చేయండి. పాస్‌వర్డ్ ఈ యాప్‌లో భద్రపరచబడదు.",14,Color.rgb(70,82,74),false);
+        message.setPadding(0,0,0,dp(12));
+        content.addView(message);
+        FirebaseUser activeUser = firebaseAuth.getCurrentUser();
+        String activeEmail = activeUser == null || activeUser.getEmail() == null ? "" : activeUser.getEmail();
+        EditText email = addEditNameField(content,"Firebase Email ID",activeEmail);
+        email.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        EditText password = addEditNameField(content,"Firebase Password","");
+        password.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        TextView authStatus = label("డిలీట్ అనుమతి ఉన్న ఖాతా: " + FIRESTORE_DELETE_ADMIN_EMAIL,12,Color.rgb(93,105,98),false);
+        authStatus.setPadding(0,dp(9),0,dp(8));
+        content.addView(authStatus);
+        TextView submit = createFirestoreDeleteButton("ధృవీకరించి కొనసాగించండి",true);
+        content.addView(submit,new LinearLayout.LayoutParams(-1,-2));
+        page.addView(content);
+        showFullScreenPage(page,null);
+        submit.setOnClickListener(v -> {
+            String address = email.getText().toString().trim();
+            String secret = password.getText().toString();
+            if (address.isEmpty() || secret.isEmpty()) {
+                authStatus.setText("Email, Password రెండూ నమోదు చేయండి");
+                return;
+            }
+            if (!FIRESTORE_DELETE_ADMIN_EMAIL.equalsIgnoreCase(address)) {
+                authStatus.setText("ఈ Email‌కు Firestore delete అనుమతి లేదు");
+                return;
+            }
+            submit.setEnabled(false);
+            authStatus.setText("Firebase ఖాతాను ధృవీకరిస్తోంది…");
+            FirebaseUser user = firebaseAuth.getCurrentUser();
+            if (user != null && address.equalsIgnoreCase(user.getEmail() == null ? "" : user.getEmail())) {
+                user.reauthenticate(EmailAuthProvider.getCredential(address,secret))
+                        .addOnCompleteListener(this, task -> finishFirestoreDeleteAuthentication(task.isSuccessful(), task.getException(), authStatus, submit, password));
+            } else {
+                if (user != null) firebaseAuth.signOut();
+                firebaseAuth.signInWithEmailAndPassword(address,secret)
+                        .addOnCompleteListener(this, task -> finishFirestoreDeleteAuthentication(task.isSuccessful(), task.getException(), authStatus, submit, password));
+            }
+        });
+    }
+
+    private void finishFirestoreDeleteAuthentication(boolean success, Exception error, TextView authStatus, TextView submit, EditText password) {
+        password.setText("");
+        if (!success) {
+            submit.setEnabled(true);
+            authStatus.setText("లాగిన్ కాలేదు: " + (error == null ? "ఖాతా వివరాలు తనిఖీ చేయండి" : error.getLocalizedMessage()));
+            return;
+        }
+        FirebaseUser user = firebaseAuth.getCurrentUser();
+        if (user == null || !FIRESTORE_DELETE_ADMIN_EMAIL.equalsIgnoreCase(user.getEmail() == null ? "" : user.getEmail())) {
+            firebaseAuth.signOut();
+            submit.setEnabled(true);
+            authStatus.setText("ఈ Firebase ఖాతాకు డిలీట్ అనుమతి లేదు");
+            return;
+        }
+        selectedCloudWorkbooks.clear();
+        selectedCloudRecordIds.clear();
+        firestoreDeleteType = "Online";
+        openFirestoreDeleteManagerScreen();
+    }
+
+    private void openFirestoreDeleteManagerScreen() {
+        if (firebaseAuth == null || firebaseAuth.getCurrentUser() == null) {
+            openFirestoreDeleteAuthentication();
+            return;
+        }
+        LinearLayout page = createFirestoreDeletePage("Firestore Delete", this::returnToMainScreen);
+        RadioGroup typeGroup = new RadioGroup(this);
+        typeGroup.setOrientation(RadioGroup.HORIZONTAL);
+        typeGroup.setPadding(dp(16),0,dp(16),dp(3));
+        RadioButton online = new RadioButton(this);
+        online.setText("Online");
+        RadioButton offline = new RadioButton(this);
+        offline.setText("Offline");
+        typeGroup.addView(online,new RadioGroup.LayoutParams(0,-2,1));
+        typeGroup.addView(offline,new RadioGroup.LayoutParams(0,-2,1));
+        ("Offline".equals(firestoreDeleteType) ? offline : online).setChecked(true);
+        page.addView(typeGroup);
+
+        firestoreDeleteSelectAll = new CheckBox(this);
+        firestoreDeleteSelectAll.setText("ఈ రకం Excel ఫైళ్లన్నింటినీ ఎంచుకోండి");
+        firestoreDeleteSelectAll.setTextColor(Color.rgb(35,70,51));
+        firestoreDeleteSelectAll.setPadding(dp(16),dp(3),dp(16),dp(3));
+        page.addView(firestoreDeleteSelectAll);
+        ScrollView scroll = new ScrollView(this);
+        firestoreDeleteWorkbookList = new LinearLayout(this);
+        firestoreDeleteWorkbookList.setOrientation(LinearLayout.VERTICAL);
+        firestoreDeleteWorkbookList.setPadding(dp(16),dp(4),dp(16),dp(12));
+        scroll.addView(firestoreDeleteWorkbookList);
+        page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setPadding(dp(16),dp(8),dp(16),dp(12));
+        firestoreDeleteStatus = label("Firestore-లోని ఫైళ్లను లోడ్ చేస్తోంది…",13,Color.rgb(72,83,75),false);
+        footer.addView(firestoreDeleteStatus);
+        firestoreDeleteProgress = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        firestoreDeleteProgress.setIndeterminate(true);
+        footer.addView(firestoreDeleteProgress,new LinearLayout.LayoutParams(-1,dp(5)));
+        firestoreDeleteWorkbookButton = createFirestoreDeleteButton("ఎంచుకున్న Excel ఫైళ్లను పూర్తిగా తొలగించు",true);
+        LinearLayout.LayoutParams deleteWorkbookParams = new LinearLayout.LayoutParams(-1,-2);
+        deleteWorkbookParams.topMargin = dp(8);
+        footer.addView(firestoreDeleteWorkbookButton,deleteWorkbookParams);
+        firestoreDeleteRecordButton = createFirestoreDeleteButton("ఎంచుకున్న ఫైల్(ల)లో రికార్డులు ఎంచుకోండి",false);
+        LinearLayout.LayoutParams deleteRecordsParams = new LinearLayout.LayoutParams(-1,-2);
+        deleteRecordsParams.topMargin = dp(7);
+        footer.addView(firestoreDeleteRecordButton,deleteRecordsParams);
+        page.addView(footer);
+        showFullScreenPage(page,null);
+
+        firestoreDeleteSelectAll.setOnCheckedChangeListener((button,checked) -> {
+            if (workbookSelectionSync) return;
+            workbookSelectionSync = true;
+            for (int i=0;i<firestoreDeleteWorkbookList.getChildCount();i++) {
+                View child=firestoreDeleteWorkbookList.getChildAt(i);
+                Object tag=child.getTag();
+                if (tag instanceof CheckBox) ((CheckBox)tag).setChecked(checked);
+            }
+            workbookSelectionSync = false;
+            updateFirestoreDeleteActions();
+        });
+        typeGroup.setOnCheckedChangeListener((group,checkedId) -> {
+            firestoreDeleteType = checkedId == offline.getId() ? "Offline" : "Online";
+            selectedCloudWorkbooks.clear();
+            loadFirestoreDeleteRecords();
+        });
+        firestoreDeleteWorkbookButton.setOnClickListener(v -> requestDeleteSelectedWorkbooks());
+        firestoreDeleteRecordButton.setOnClickListener(v -> openFirestoreDeleteRecordPicker());
+        firestoreDeleteWorkbookButton.setEnabled(false);
+        firestoreDeleteRecordButton.setEnabled(false);
+        loadFirestoreDeleteRecords();
+    }
+
+    private void loadFirestoreDeleteRecords() {
+        if (firestoreDeleteStatus == null || cloudDb == null) return;
+        final String requestedType=firestoreDeleteType;
+        firestoreDeleteStatus.setText(requestedType + " Firestore రికార్డులను లోడ్ చేస్తోంది…");
+        firestoreDeleteProgress.setVisibility(View.VISIBLE);
+        firestoreDeleteProgress.setIndeterminate(true);
+        firestoreDeleteWorkbookList.removeAllViews();
+        cloudDb.collection(firestoreRecordsPath()).get(com.google.firebase.firestore.Source.SERVER)
+                .addOnSuccessListener(snapshot -> {
+                    if (!requestedType.equals(firestoreDeleteType)) return;
+                    firestoreDeleteRecords.clear();
+                    for (DocumentSnapshot doc : snapshot.getDocuments()) {
+                        if (!requestedType.equals(firestoreDocumentDemandType(doc))) continue;
+                        Object rawFields=doc.get("fields");
+                        Map<String,Object> fields=rawFields instanceof Map ? (Map<String,Object>)rawFields : new HashMap<>();
+                        String workbook=doc.getString("sourceWorkbook");
+                        if (workbook==null || workbook.trim().isEmpty()) continue;
+                        String type=doc.getString("demandType");
+                        if (type==null || type.trim().isEmpty()) type=firestoreDeleteType;
+                        Long sourceRow=doc.getLong("sourceRow");
+                        firestoreDeleteRecords.add(new CloudDeleteRecord(doc.getId(),workbook,type,sourceRow==null?"":String.valueOf(sourceRow),fields));
+                    }
+                    firestoreDeleteProgress.setVisibility(View.GONE);
+                    renderFirestoreDeleteWorkbookChoices();
+                })
+                .addOnFailureListener(error -> {
+                    if (!requestedType.equals(firestoreDeleteType)) return;
+                    firestoreDeleteProgress.setVisibility(View.GONE);
+                    firestoreDeleteStatus.setText("Firestore డేటా చదవలేకపోయాం. Rules/అధికారాన్ని తనిఖీ చేయండి: " + error.getLocalizedMessage());
+                    Toast.makeText(this,"Firestore రికార్డులు లోడ్ కాలేదు",Toast.LENGTH_LONG).show();
+                });
+    }
+
+    private void renderFirestoreDeleteWorkbookChoices() {
+        firestoreDeleteWorkbookList.removeAllViews();
+        workbookSelectionSync=true;
+        firestoreDeleteSelectAll.setChecked(false);
+        workbookSelectionSync=false;
+        LinkedHashMap<String,Integer> counts=new LinkedHashMap<>();
+        for (CloudDeleteRecord record : firestoreDeleteRecords) counts.put(record.workbook,counts.containsKey(record.workbook)?counts.get(record.workbook)+1:1);
+        if (counts.isEmpty()) {
+            firestoreDeleteStatus.setText(firestoreDeleteType + " Firestore‌లో రికార్డులు లేవు");
+            TextView empty=label("No records found",15,Color.GRAY,false);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0,dp(32),0,dp(32));
+            firestoreDeleteWorkbookList.addView(empty);
+            updateFirestoreDeleteActions();
+            return;
+        }
+        firestoreDeleteStatus.setText(counts.size()+" Excel ఫైళ్లు · "+firestoreDeleteRecords.size()+" రికార్డులు");
+        for (Map.Entry<String,Integer> entry : counts.entrySet()) {
+            CheckBox checkbox=new CheckBox(this);
+            checkbox.setText(entry.getKey()+"  ·  "+entry.getValue()+" రికార్డులు");
+            checkbox.setTextColor(Color.rgb(35,48,41));
+            checkbox.setPadding(dp(10),dp(8),dp(10),dp(8));
+            checkbox.setBackground(shape(Color.WHITE,dp(12),Color.rgb(225,232,226)));
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2); p.bottomMargin=dp(7);
+            checkbox.setChecked(selectedCloudWorkbooks.contains(entry.getKey()));
+            checkbox.setTag(checkbox);
+            firestoreDeleteWorkbookList.addView(checkbox,p);
+            checkbox.setOnCheckedChangeListener((button,checked)->{
+                if (checked) selectedCloudWorkbooks.add(entry.getKey()); else selectedCloudWorkbooks.remove(entry.getKey());
+                if (!workbookSelectionSync && firestoreDeleteSelectAll!=null) {
+                    workbookSelectionSync=true;
+                    firestoreDeleteSelectAll.setChecked(!counts.isEmpty() && selectedCloudWorkbooks.size()==counts.size());
+                    workbookSelectionSync=false;
+                }
+                updateFirestoreDeleteActions();
+            });
+        }
+        updateFirestoreDeleteActions();
+    }
+
+    private void updateFirestoreDeleteActions() {
+        boolean hasSelection=!cloudDeleteInProgress && !selectedCloudWorkbooks.isEmpty();
+        if (firestoreDeleteWorkbookButton!=null) firestoreDeleteWorkbookButton.setEnabled(hasSelection);
+        if (firestoreDeleteRecordButton!=null) firestoreDeleteRecordButton.setEnabled(hasSelection);
+        if (firestoreDeleteWorkbookButton!=null) firestoreDeleteWorkbookButton.setAlpha(hasSelection?1f:0.55f);
+        if (firestoreDeleteRecordButton!=null) firestoreDeleteRecordButton.setAlpha(hasSelection?1f:0.55f);
+    }
+
+    private void requestDeleteSelectedWorkbooks() {
+        if (selectedCloudWorkbooks.isEmpty() || cloudDeleteInProgress || firestoreImportInProgress) return;
+        ArrayList<String> workbookNames = new ArrayList<>(selectedCloudWorkbooks);
+        String selectedNames = android.text.TextUtils.join(", ", workbookNames);
+        new AlertDialog.Builder(this).setTitle("ఎక్సెల్ ఫైళ్లను తొలగించాలా?")
+                .setMessage(selectedNames + "\n\nఎంచుకున్న ఫైళ్లకు చెందిన ఆన్‌లైన్, ఆఫ్‌లైన్ రికార్డులు మరియు వాటి మార్పుల చరిత్ర ఫైర్‌స్టోర్ నుంచి శాశ్వతంగా తొలగుతాయి.")
+                .setNegativeButton("వద్దు", null)
+                .setPositiveButton("అవును, తొలగించు", (dialog, which) -> {
+                    if (cloudDeleteInProgress || firestoreImportInProgress) return;
+                    cloudDeleteInProgress = true;
+                    updateFirestoreDeleteActions();
+                    TextView statusView = firestoreDeleteStatus;
+                    ProgressBar progressView = firestoreDeleteProgress;
+                    View actionButton = firestoreDeleteWorkbookButton;
+                    statusView.setText("ఫైర్‌స్టోర్‌లో ఫైళ్ల రికార్డులను వెతుకుతోంది…");
+                    progressView.setIndeterminate(true);
+                    progressView.setVisibility(View.VISIBLE);
+                    ArrayList<Task<QuerySnapshot>> lookups = new ArrayList<>();
+                    for (String workbook : workbookNames) {
+                        lookups.add(cloudDb.collection(firestoreRecordsPath()).whereEqualTo("sourceWorkbook", workbook)
+                                .get(com.google.firebase.firestore.Source.SERVER));
+                    }
+                    Tasks.<QuerySnapshot>whenAllSuccess(lookups).addOnSuccessListener(snapshots -> {
+                        ArrayList<DocumentReference> records = new ArrayList<>();
+                        for (QuerySnapshot snapshot : snapshots) {
+                            for (DocumentSnapshot document : snapshot.getDocuments()) {
+                                records.add(document.getReference());
+                            }
+                        }
+                        runCloudDeletion(records, "ఫైల్ రికార్డులు", statusView, progressView, actionButton, () -> {
+                                    selectedCloudWorkbooks.clear();
+                                    loadFirestoreDeleteRecords();
+                                });
+                    }).addOnFailureListener(error -> finishCloudDeleteFailure(error, statusView, progressView, actionButton));
+                }).show();
+    }
+
+    private String cloudDeleteField(CloudDeleteRecord record,String...names) {
+        JSONObject json=new JSONObject(record.fields);
+        return recordField(json,names);
+    }
+
+    private void openFirestoreDeleteRecordPicker() {
+        ArrayList<CloudDeleteRecord> scoped=new ArrayList<>();
+        for (CloudDeleteRecord record : firestoreDeleteRecords) if (selectedCloudWorkbooks.contains(record.workbook)) scoped.add(record);
+        if (scoped.isEmpty()) return;
+        LinearLayout page=createFirestoreDeletePage("Firestore రికార్డులు",this::openFirestoreDeleteManagerScreen);
+        LinearLayout top=new LinearLayout(this);
+        top.setOrientation(LinearLayout.VERTICAL);
+        top.setPadding(dp(16),0,dp(16),dp(5));
+        EditText searchField=new EditText(this);
+        searchField.setSingleLine(true);
+        searchField.setHint("పేరు / ఇంటి నంబర్ / SR No వెతకండి");
+        searchField.setTextSize(15);
+        searchField.setPadding(dp(14),dp(10),dp(14),dp(10));
+        searchField.setBackground(shape(Color.WHITE,dp(14),Color.rgb(215,225,218)));
+        top.addView(searchField,new LinearLayout.LayoutParams(-1,dp(52)));
+        CheckBox selectVisible=new CheckBox(this);
+        selectVisible.setText("కనిపిస్తున్న రికార్డులన్నీ ఎంచుకోండి");
+        selectVisible.setTextColor(Color.rgb(35,70,51));
+        top.addView(selectVisible);
+        page.addView(top);
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout list=new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(16),dp(2),dp(16),dp(12));
+        scroll.addView(list);
+        page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout footer=new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setPadding(dp(16),dp(8),dp(16),dp(12));
+        TextView recordStatus=label("రికార్డులు ఎంచుకోండి",13,Color.rgb(72,83,75),false);
+        footer.addView(recordStatus);
+        ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        progress.setVisibility(View.GONE);
+        footer.addView(progress,new LinearLayout.LayoutParams(-1,dp(5)));
+        TextView deleteButton=createFirestoreDeleteButton("ఎంచుకున్న రికార్డులను తొలగించు",true);
+        LinearLayout.LayoutParams deleteParams=new LinearLayout.LayoutParams(-1,-2); deleteParams.topMargin=dp(8);
+        footer.addView(deleteButton,deleteParams);
+        page.addView(footer);
+        showFullScreenPage(page,null);
+
+        final ArrayList<CloudDeleteRecord> visibleRecords=new ArrayList<>();
+        final boolean[] selectionSync={false};
+        Runnable render=()->{
+            String query=searchField.getText().toString().trim().toLowerCase(Locale.ROOT);
+            list.removeAllViews(); visibleRecords.clear();
+            for (CloudDeleteRecord record : scoped) {
+                String sr=cloudDeleteField(record,"S.NO","SR No","Serial Number","S No");
+                String house=cloudDeleteField(record,"House Number","House No","H.No","Door No");
+                String owner=cloudDeleteField(record,"Owner Name","Name");
+                String father=cloudDeleteField(record,"Father/Husband name","Father Name","Husband Name");
+                String searchText=(sr+" "+house+" "+owner+" "+father+" "+record.row+" "+record.workbook).toLowerCase(Locale.ROOT);
+                if (!query.isEmpty() && !searchText.contains(query)) continue;
+                visibleRecords.add(record);
+                CheckBox checkbox=new CheckBox(this);
+                String labelText=(sr.isEmpty()?"SR —":("SR "+sr))+"  ·  "+(house.isEmpty()?"H.No —":house)+"  ·  "+(owner.isEmpty()?"పేరు లేదు":owner)+"\n"+record.workbook+"  ·  Row "+record.row;
+                checkbox.setText(labelText);
+                checkbox.setTextSize(13);
+                checkbox.setTextColor(Color.rgb(36,49,41));
+                checkbox.setPadding(dp(10),dp(8),dp(10),dp(8));
+                checkbox.setBackground(shape(Color.WHITE,dp(12),Color.rgb(225,232,226)));
+                LinearLayout.LayoutParams rowParams=new LinearLayout.LayoutParams(-1,-2); rowParams.bottomMargin=dp(7);
+                checkbox.setChecked(selectedCloudRecordIds.contains(record.id));
+                list.addView(checkbox,rowParams);
+                checkbox.setOnCheckedChangeListener((button,checked)->{
+                    if (checked) selectedCloudRecordIds.add(record.id); else selectedCloudRecordIds.remove(record.id);
+                    deleteButton.setEnabled(!selectedCloudRecordIds.isEmpty());
+                    deleteButton.setAlpha(deleteButton.isEnabled()?1f:0.55f);
+                    recordStatus.setText(selectedCloudRecordIds.size()+" రికార్డు(లు) ఎంపికయ్యాయి");
+                    if (!selectionSync[0]) {
+                        selectionSync[0]=true;
+                        boolean all=!visibleRecords.isEmpty();
+                        for (CloudDeleteRecord visible : visibleRecords) if (!selectedCloudRecordIds.contains(visible.id)) { all=false; break; }
+                        selectVisible.setChecked(all);
+                        selectionSync[0]=false;
+                    }
+                });
+            }
+            if (visibleRecords.isEmpty()) {
+                TextView empty=label("No records found",14,Color.GRAY,false); empty.setGravity(Gravity.CENTER); empty.setPadding(0,dp(28),0,dp(28)); list.addView(empty);
+            }
+            selectionSync[0]=true;
+            boolean all=!visibleRecords.isEmpty();
+            for (CloudDeleteRecord visible : visibleRecords) if (!selectedCloudRecordIds.contains(visible.id)) { all=false; break; }
+            selectVisible.setChecked(all);
+            selectionSync[0]=false;
+            deleteButton.setEnabled(!selectedCloudRecordIds.isEmpty());
+            deleteButton.setAlpha(deleteButton.isEnabled()?1f:0.55f);
+            recordStatus.setText(selectedCloudRecordIds.size()+" రికార్డు(లు) ఎంపికయ్యాయి");
+        };
+        selectVisible.setOnCheckedChangeListener((button,checked)->{
+            if (selectionSync[0]) return;
+            selectionSync[0]=true;
+            for (CloudDeleteRecord record : visibleRecords) {
+                if (checked) selectedCloudRecordIds.add(record.id); else selectedCloudRecordIds.remove(record.id);
+            }
+            selectionSync[0]=false;
+            render.run();
+        });
+        searchField.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count) { render.run(); }
+            @Override public void afterTextChanged(android.text.Editable s) {}
+        });
+        deleteButton.setOnClickListener(v->{
+            ArrayList<CloudDeleteRecord> doomed=new ArrayList<>();
+            for (CloudDeleteRecord record : scoped) if (selectedCloudRecordIds.contains(record.id)) doomed.add(record);
+            if (doomed.isEmpty()) return;
+            new AlertDialog.Builder(this).setTitle("ఎంచుకున్న రికార్డులు తొలగించాలా?")
+                    .setMessage(doomed.size()+" రికార్డులు Firestore Cloud నుంచి శాశ్వతంగా తొలగుతాయి.")
+                    .setNegativeButton("వద్దు",null)
+                    .setPositiveButton("అవును, తొలగించు",(dialog,which)->deleteCloudRecords(doomed,"రికార్డులు",recordStatus,progress,deleteButton,()->{
+                        selectedCloudRecordIds.clear();
+                        openFirestoreDeleteManagerScreen();
+                    })).show();
+        });
+        render.run();
+    }
+
+    private void deleteCloudRecords(ArrayList<CloudDeleteRecord> records,String description,TextView statusView,ProgressBar progressView,View actionButton,Runnable onSuccess) {
+        if (cloudDeleteInProgress || firestoreImportInProgress) return;
+        cloudDeleteInProgress = true;
+        ArrayList<DocumentReference> references = new ArrayList<>();
+        for (CloudDeleteRecord record : records) {
+            references.add(cloudDb.collection(firestoreRecordsPath()).document(record.id));
+        }
+        runCloudDeletion(references, description, statusView, progressView, actionButton, onSuccess);
+    }
+
+    private void runCloudDeletion(ArrayList<DocumentReference> records, String description, TextView statusView,
+                                  ProgressBar progressView, View actionButton, Runnable onSuccess) {
+        FirebaseUser user = firebaseAuth == null ? null : firebaseAuth.getCurrentUser();
+        if (user == null || !FIRESTORE_DELETE_ADMIN_EMAIL.equalsIgnoreCase(user.getEmail())) {
+            finishCloudDeleteFailure(new IllegalStateException("మళ్లీ అధీకృత ఖాతాతో ప్రవేశించండి"),
+                    statusView, progressView, actionButton);
+            return;
+        }
+        actionButton.setEnabled(false);
+        progressView.setVisibility(View.VISIBLE);
+        progressView.setIndeterminate(false);
+        progressView.setMax(records.size());
+        progressView.setProgress(0);
+        statusView.setText("తొలగిస్తోంది… 0 / " + records.size());
+        deleteCloudRecordsBatch(records, 0, description, statusView, progressView, actionButton, onSuccess);
+    }
+
+    private void deleteCloudRecordsBatch(ArrayList<DocumentReference> records, int start, String description,
+                                         TextView statusView, ProgressBar progressView, View actionButton, Runnable onSuccess) {
+        if (start >= records.size()) {
+            cloudDeleteInProgress = false;
+            progressView.setVisibility(View.GONE);
+            Toast.makeText(this, "ఫైర్‌స్టోర్ నుంచి " + records.size() + " " + description + " తొలగించబడ్డాయి", Toast.LENGTH_LONG).show();
+            onSuccess.run();
+            return;
+        }
+        int end = Math.min(records.size(), start + CLOUD_DELETE_BATCH_SIZE);
+        ArrayList<Task<Void>> deletions = new ArrayList<>();
+        for (int i = start; i < end; i++) {
+            DocumentReference record = records.get(i);
+            deletions.add(record.update("deletionPending", true)
+                    .onSuccessTask(ignored -> deleteCloudRecordAndHistory(record)));
+        }
+        Tasks.whenAll(deletions).addOnSuccessListener(ignored -> {
+            progressView.setProgress(end);
+            statusView.setText("ఫైర్‌స్టోర్ నుంచి తొలగిస్తోంది… " + end + " / " + records.size());
+            deleteCloudRecordsBatch(records, end, description, statusView, progressView, actionButton, onSuccess);
+        }).addOnFailureListener(error -> finishCloudDeleteFailure(error, statusView, progressView, actionButton));
+    }
+
+    private Task<Void> deleteCloudRecordAndHistory(DocumentReference record) {
+        return record.collection("history").limit(CLOUD_HISTORY_DELETE_BATCH_SIZE)
+                .get(com.google.firebase.firestore.Source.SERVER).onSuccessTask(history -> {
+                    WriteBatch batch = cloudDb.batch();
+                    for (DocumentSnapshot change : history.getDocuments()) batch.delete(change.getReference());
+                    if (history.size() < CLOUD_HISTORY_DELETE_BATCH_SIZE) {
+                        batch.delete(record);
+                        return batch.commit();
+                    }
+                    return batch.commit().onSuccessTask(ignored -> deleteCloudRecordAndHistory(record));
+                });
+    }
+
+    private void finishCloudDeleteFailure(Exception error, TextView statusView, ProgressBar progressView, View actionButton) {
+        cloudDeleteInProgress = false;
+        progressView.setVisibility(View.GONE);
+        statusView.setText("తొలగింపు పూర్తికాలేదు. మళ్లీ ప్రయత్నించండి. " + error.getLocalizedMessage());
+        actionButton.setEnabled(true);
+        updateFirestoreDeleteActions();
+    }
+
+    private void showFirestoreImportPicker() {
+        showFirestoreImportPicker(null);
+    }
+
+    private void showFirestoreImportPicker(Book addedBook) {
+        if (cloudDeleteInProgress) {
+            Toast.makeText(this, "ఫైర్‌స్టోర్ తొలగింపు పూర్తయ్యాక దిగుమతి చేయండి", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!firebaseConfigured || firebaseAuth == null) { showFirebaseSetupMessage(); return; }
+        if (firebaseAuth.getCurrentUser() == null) { showCloudLoginDialog(() -> showFirestoreImportPicker(addedBook)); return; }
+        if (firestoreImportInProgress) {
+            Toast.makeText(this, "Firestore upload ఇంకా జరుగుతోంది. పూర్తయ్యాక మళ్లీ తెరవండి.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        firestoreImportChoices.clear();
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(Color.rgb(247, 250, 248));
+
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbar.setOrientation(LinearLayout.HORIZONTAL);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView back = label("‹", 34, Color.rgb(35,45,42), true);
+        back.setGravity(Gravity.CENTER);
+        back.setBackground(shape(Color.WHITE, dp(12), Color.rgb(230,233,232)));
+        toolbar.addView(back, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        TextView title = label("Firestore‌కు Excel Upload", 19, Color.rgb(25,75,52), true);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
+        titleParams.leftMargin = dp(12);
+        toolbar.addView(title, titleParams);
+        page.addView(toolbar);
+        back.setOnClickListener(v -> returnToMainScreen());
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(16), dp(8), dp(16), dp(14));
+        TextView description = label("Firestore Cloud‌లోకి పంపాల్సిన Excel ఫైళ్లను ఎంచుకోండి. ఒకటి లేదా అనేక ఫైళ్లను ఒకేసారి upload చేయవచ్చు.", 14, Color.rgb(73,86,78), false);
+        description.setPadding(0, 0, 0, dp(12));
+        content.addView(description);
+        TextView addWorkbook = createFirestoreDeleteButton("ఫోన్ నుంచి ఎక్సెల్ ఫైల్ ఎంచుకోండి", false);
+        addWorkbook.setOnClickListener(v -> openPicker(PICK_FIRESTORE_XLSX));
+        content.addView(addWorkbook);
+
+        firestoreImportSelectAll = new CheckBox(this);
+        firestoreImportSelectAll.setText("అన్ని Excel ఫైళ్లను ఎంచుకోండి");
+        firestoreImportSelectAll.setEnabled(!books.isEmpty());
+        firestoreImportSelectAll.setTextSize(15);
+        firestoreImportSelectAll.setTextColor(Color.rgb(30,75,53));
+        firestoreImportSelectAll.setTypeface(null, Typeface.BOLD);
+        content.addView(firestoreImportSelectAll);
+
+        for (Book book : books) {
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(12), dp(9), dp(12), dp(11));
+            card.setBackground(shape(Color.WHITE, dp(14), Color.rgb(224,232,226)));
+            LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+            cardParams.topMargin = dp(8);
+            content.addView(card, cardParams);
+
+            CheckBox choose = new CheckBox(this);
+            choose.setButtonDrawable(android.R.drawable.btn_radio);
+            choose.setText(book.name + "  ·  " + book.rows.length() + " రికార్డులు");
+            choose.setTextSize(14);
+            choose.setTextColor(Color.rgb(35,48,41));
+            card.addView(choose);
+
+            TextView typeLabel = label("Firestore‌లో ఈ ఫైల్‌ను ఏ జాబితాగా గుర్తించాలి?", 12, Color.rgb(90,100,94), false);
+            typeLabel.setPadding(dp(4), dp(4), 0, dp(3));
+            card.addView(typeLabel);
+            Spinner type = new Spinner(this);
+            ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                    new String[]{"Online Demand", "Offline Demand"});
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            type.setAdapter(adapter);
+            type.setSelection(book.name.toLowerCase(Locale.ROOT).contains("offline") ? 1 : 0);
+            card.addView(type, new LinearLayout.LayoutParams(-1, dp(48)));
+            firestoreImportChoices.add(new FirestoreImportChoice(book, choose, type));
+            choose.setOnCheckedChangeListener((button, checked) -> updateFirestoreImportSelection());
+        }
+        firestoreImportSelectAll.setOnCheckedChangeListener((button, checked) -> {
+            if (firestoreSelectionSync) return;
+            firestoreSelectionSync = true;
+            for (FirestoreImportChoice choice : firestoreImportChoices) choice.checkbox.setChecked(checked);
+            firestoreSelectionSync = false;
+            updateFirestoreImportSelection();
+        });
+        scroll.addView(content);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setPadding(dp(16), dp(9), dp(16), dp(14));
+        firestoreImportStatus = label("ఫైళ్లను ఎంచుకోండి", 13, Color.rgb(65,82,71), false);
+        firestoreImportStatus.setPadding(0, 0, 0, dp(6));
+        footer.addView(firestoreImportStatus);
+        firestoreImportProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        firestoreImportProgress.setMax(100);
+        firestoreImportProgress.setProgress(0);
+        firestoreImportProgress.setVisibility(View.GONE);
+        footer.addView(firestoreImportProgress, new LinearLayout.LayoutParams(-1, dp(5)));
+        firestoreImportUploadButton = label("ఎంచుకున్న ఫైళ్లను Firestore‌కు upload చేయండి", 15, Color.WHITE, true);
+        firestoreImportUploadButton.setGravity(Gravity.CENTER);
+        firestoreImportUploadButton.setPadding(dp(12), dp(13), dp(12), dp(13));
+        firestoreImportUploadButton.setBackground(shape(Color.rgb(24,105,76), dp(14), 0));
+        LinearLayout.LayoutParams uploadParams = new LinearLayout.LayoutParams(-1, -2);
+        uploadParams.topMargin = dp(9);
+        footer.addView(firestoreImportUploadButton, uploadParams);
+        firestoreImportUploadButton.setOnClickListener(v -> startSelectedFirestoreImport());
+        page.addView(footer);
+
+        firestoreImportScreen = page;
+        if (addedBook != null) {
+            for (FirestoreImportChoice choice : firestoreImportChoices) {
+                if (choice.book == addedBook) choice.checkbox.setChecked(true);
+            }
+        }
+        updateFirestoreImportSelection();
+        showFullScreenPage(page, null);
+    }
+
+    private void updateFirestoreImportSelection() {
+        if (firestoreImportUploadButton == null) return;
+        int selected = 0;
+        for (FirestoreImportChoice choice : firestoreImportChoices) if (choice.checkbox.isChecked()) selected++;
+        if (firestoreImportSelectAll != null && !firestoreSelectionSync) {
+            boolean allSelected = !firestoreImportChoices.isEmpty() && selected == firestoreImportChoices.size();
+            firestoreSelectionSync = true;
+            firestoreImportSelectAll.setChecked(allSelected);
+            firestoreSelectionSync = false;
+        }
+        if (!firestoreImportInProgress) {
+            firestoreImportStatus.setText(selected == 0 ? "Firestore‌కు పంపడానికి Excel ఫైళ్లను ఎంచుకోండి" : selected + " Excel ఫైల్(లు) ఎంపికయ్యాయి · ఇప్పటికే ఉన్న రికార్డులు మారవు");
+        }
+        firestoreImportUploadButton.setEnabled(selected > 0 && !firestoreImportInProgress);
+        firestoreImportUploadButton.setAlpha(firestoreImportUploadButton.isEnabled() ? 1f : 0.55f);
+    }
+
+    private void startSelectedFirestoreImport() {
+        if (firestoreImportInProgress || cloudDeleteInProgress) return;
+        ArrayList<Book> selectedBooks = new ArrayList<>();
+        ArrayList<String> demandTypes = new ArrayList<>();
+        for (FirestoreImportChoice choice : firestoreImportChoices) {
+            if (!choice.checkbox.isChecked()) continue;
+            selectedBooks.add(choice.book);
+            demandTypes.add(choice.demandType.getSelectedItemPosition() == 1 ? "Offline" : "Online");
+        }
+        if (selectedBooks.isEmpty()) {
+            Toast.makeText(this, "కనీసం ఒక Excel ఫైల్‌ను ఎంచుకోండి", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        importBooksToFirestore(selectedBooks, demandTypes);
+    }
+
+    private static class CloudImportRow {
+        final String id;
+        final Map<String, Object> data;
+        final boolean updateExisting;
+        CloudImportRow(String i, Map<String, Object> d, boolean update) { id=i; data=d; updateExisting=update; }
+    }
+
+    private interface PaymentSyncCompletion {
+        void onComplete(int updated, String error);
+    }
+
+    private String stableFirestoreRecordId(Book book, JSONObject row, String demandType) {
+        String assessment = "";
+        String house = "";
+        for (String header : book.headers) {
+            String normalized = header.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+            if (assessment.isEmpty() && (normalized.contains("asmtno") || normalized.contains("assessmentno"))) assessment = row.optString(header, "").trim();
+            if (house.isEmpty() && (normalized.contains("houseno") || normalized.contains("housenumber"))) house = row.optString(header, "").trim();
+        }
+        String identity;
+        if (!assessment.isEmpty()) identity = "assessment|" + assessment.toLowerCase(Locale.ROOT) + "|" + house.toLowerCase(Locale.ROOT);
+        else identity = "source|" + book.name.toLowerCase(Locale.ROOT) + "|" + row.optString("_sheet", "0") + "|" + row.optString("_row", "");
+        String typeSuffix = demandType.toLowerCase(Locale.ROOT).contains("offline") ? "|offline" : "";
+        return sha256Hex(panchayatKey() + "|" + identity + typeSuffix).substring(0, 40);
+    }
+
+    private void importBooksToFirestore(ArrayList<Book> selectedBooks, ArrayList<String> demandTypes) {
+        String path = firestoreRecordsPath();
+        firestoreImportInProgress = true;
+        firestoreImportProgress.setVisibility(View.VISIBLE);
+        firestoreImportProgress.setIndeterminate(false);
+        firestoreImportProgress.setProgress(0);
+        firestoreImportStatus.setText("ఎంచుకున్న Excel ఫైళ్లలోని పాత రికార్డులను సరిపోలుస్తున్నాం…");
+        firestoreImportUploadButton.setEnabled(false);
+        firestoreImportUploadButton.setAlpha(0.55f);
+        status.setVisibility(View.VISIBLE); status.setText("Firestore రికార్డులను Excel row ఆధారంగా సరిపోలుస్తున్నాం...");
+
+        ArrayList<Task<QuerySnapshot>> lookups=new ArrayList<>();
+        com.google.firebase.firestore.CollectionReference collection=cloudDb.collection(path);
+        for(Book book:selectedBooks) lookups.add(collection.whereEqualTo("sourceWorkbook",book.name).get());
+        Tasks.whenAllSuccess(lookups).addOnSuccessListener(foundSnapshots->{
+            ArrayList<HashMap<String,DocumentSnapshot>> matchesByBook=new ArrayList<>();
+            for(int i=0;i<selectedBooks.size();i++){
+                HashMap<String,DocumentSnapshot> matches=new HashMap<>();
+                QuerySnapshot snapshot=(QuerySnapshot)foundSnapshots.get(i);
+                for(DocumentSnapshot document:snapshot.getDocuments()){
+                    String type=document.getString("demandType");
+                    Long sourceRow=document.getLong("sourceRow"), sourceSheet=document.getLong("sourceSheet");
+                    if(sourceRow==null) continue;
+                    matches.put(firestoreSourceRowKey(selectedBooks.get(i).name,type,
+                            sourceSheet==null?0:sourceSheet.intValue(),sourceRow.intValue()),document);
+                }
+                matchesByBook.add(matches);
+            }
+            ArrayList<CloudImportRow> rows=new ArrayList<>();
+            for(int bookIndex=0;bookIndex<selectedBooks.size();bookIndex++){
+                Book book=selectedBooks.get(bookIndex);
+                String demandType=demandTypes.get(bookIndex);
+                HashMap<String,DocumentSnapshot> existing=matchesByBook.get(bookIndex);
+                for(int i=0;i<book.rows.length();i++){
+                    JSONObject row=book.rows.optJSONObject(i); if(row==null) continue;
+                    int sourceRow=row.optInt("_row",i+1), sourceSheet=row.optInt("_sheet",0);
+                    String recordKey=stableFirestoreRecordId(book,row,demandType);
+                    DocumentSnapshot previous=existing.get(firestoreSourceRowKey(book.name,demandType,sourceSheet,sourceRow));
+                    List<String> sourceHeaders=headersForRecord(book,row);
+                    LinkedHashMap<String,Object> fields=new LinkedHashMap<>();
+                    for(String header:sourceHeaders) fields.put(header,row.optString(header,""));
+                    ArrayList<String> storedHeaders=new ArrayList<>(sourceHeaders);
+                    if(previous!=null){
+                        Object previousFieldsObject=previous.get("fields");
+                        if(previousFieldsObject instanceof Map){
+                            Map<?,?> previousFields=(Map<?,?>)previousFieldsObject;
+                            for(Map.Entry<?,?> entry:previousFields.entrySet()){
+                                String header=String.valueOf(entry.getKey());
+                                Object value=entry.getValue();
+                                if(isCloudManagedField(header) && value!=null && !String.valueOf(value).trim().isEmpty()){
+                                    fields.put(header,value);
+                                    if(!storedHeaders.contains(header)) storedHeaders.add(header);
+                                }
+                            }
+                        }
+                    }
+                    HashMap<String,Object> data=new HashMap<>();
+                    data.put("recordKey",recordKey);
+                    data.put("fields",fields);
+                    data.put("headers",storedHeaders);
+                    data.put("sourceWorkbook",book.name);
+                    data.put("demandType",demandType);
+                    data.put("searchSubstrings",buildFirestoreSearchSubstrings(fields));
+                    data.put("houseNumberNormalized",normalizeHouseNumber(recordField(row,"House Number","House No","H.No","Door No")));
+                    data.put("ownerNameNormalized",normalizeIdentityPart(recordField(row,"Owner Name","Name")));
+                    data.put("sourceRow",sourceRow);
+                    data.put("sourceSheet",sourceSheet);
+                    data.put("createdBy",previous==null?firebaseAuth.getCurrentUser().getEmail():previous.getString("createdBy"));
+                    Object createdAt=previous==null?null:previous.get("createdAt");
+                    data.put("createdAt",createdAt==null?FieldValue.serverTimestamp():createdAt);
+                    data.put("updatedBy",firebaseAuth.getCurrentUser().getEmail());
+                    data.put("updatedAt",FieldValue.serverTimestamp());
+                    rows.add(new CloudImportRow(previous==null?recordKey:previous.getId(),data,previous!=null));
+                }
+            }
+            if(rows.isEmpty()){
+                firestoreImportInProgress=false; updateFirestoreImportSelection();
+                firestoreImportStatus.setText("ఎంచుకున్న Excel ఫైళ్లలో upload చేయడానికి రికార్డులు లేవు");
+                return;
+            }
+            firestoreImportStatus.setText(selectedBooks.size()+" ఫైళ్లలోని "+rows.size()+" రికార్డులు upload అవుతున్నాయి…");
+            status.setText("Firestore‌కు "+rows.size()+" రికార్డులు దిగుమతి చేస్తున్నాం...");
+            uploadFirestoreChunk(path,rows,0,0,0,0);
+        }).addOnFailureListener(error->{
+            firestoreImportInProgress=false; updateFirestoreImportSelection();
+            firestoreImportStatus.setText("Firestore‌లో పాత రికార్డులను చదవలేకపోయాం: "+error.getLocalizedMessage());
+            status.setText("Firestore Import ఆగిపోయింది");
+            Toast.makeText(this,"Import‌కు ముందు Firestore రికార్డులను చదవలేకపోయాం: "+error.getLocalizedMessage(),Toast.LENGTH_LONG).show();
+        });
+    }
+
+    private String firestoreSourceRowKey(String workbook,String type,int sheet,int row){
+        return (workbook==null?"":workbook.trim().toLowerCase(Locale.ROOT))+"|"
+                +(type==null?"online":type.trim().toLowerCase(Locale.ROOT))+"|"+sheet+"|"+row;
+    }
+
+    private boolean isCloudManagedField(String header){
+        String value=header==null?"":header.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]","");
+        return value.equals("paid") || value.equals("paidstatus") || value.equals("receiptbookno")
+                || value.equals("receiptno") || value.equals("paidamount") || value.equals("mobilenumber")
+                || value.equals("mobileno") || value.equals("paidsrno") || value.equals("srno");
+    }
+
+    private void uploadFirestoreChunk(String path, ArrayList<CloudImportRow> rows, int start, int added, int updated, int skipped) {
+        if (start >= rows.size()) {
+            firestoreImportInProgress = false;
+            if (firestoreImportProgress != null) firestoreImportProgress.setProgress(100);
+            updateFirestoreImportSelection();
+            if (firestoreImportStatus != null) firestoreImportStatus.setText("Upload పూర్తయింది · కొత్తవి " + added + " · నవీకరించినవి " + updated + " · దాటవేసినవి " + skipped);
+            Toast.makeText(this, "Firestore Import పూర్తయింది · కొత్తవి " + added + " · నవీకరించినవి " + updated + " · దాటవేసినవి " + skipped, Toast.LENGTH_LONG).show();
+            status.setText("Firestore: "+rows.size()+" Excel rows processed · కొత్తవి "+added+" · నవీకరించినవి "+updated);
+            return;
+        }
+        int end = Math.min(rows.size(), start + CLOUD_IMPORT_BATCH_SIZE);
+        if (firestoreImportStatus != null) firestoreImportStatus.setText("Firestore‌కు upload అవుతోంది… " + start + " / " + rows.size() + " రికార్డులు");
+        if (firestoreImportProgress != null) firestoreImportProgress.setProgress((int) (100f * start / rows.size()));
+        ArrayList<String> ids = new ArrayList<>();
+        for (int i = start; i < end; i++) ids.add(rows.get(i).id);
+        com.google.firebase.firestore.CollectionReference collection = cloudDb.collection(path);
+        collection.whereIn(FieldPath.documentId(), ids).get().addOnSuccessListener(snapshot -> {
+            HashSet<String> alreadyThere = new HashSet<>();
+            for (DocumentSnapshot doc : snapshot.getDocuments()) alreadyThere.add(doc.getId());
+            WriteBatch batch = cloudDb.batch(); int newlyAdded = 0, newlyUpdated = 0, newlySkipped = 0;
+            for (int i = start; i < end; i++) {
+                CloudImportRow item = rows.get(i);
+                if(item.updateExisting){ batch.set(collection.document(item.id),item.data); newlyUpdated++; }
+                else if(alreadyThere.contains(item.id)) newlySkipped++;
+                else { batch.set(collection.document(item.id), item.data); newlyAdded++; }
+            }
+            final int batchAdded = newlyAdded;
+            final int batchUpdated=newlyUpdated, batchSkipped=newlySkipped;
+            Task<Void> commit = newlyAdded + newlyUpdated == 0 ? Tasks.forResult(null) : batch.commit();
+            commit.addOnSuccessListener(ignored -> uploadFirestoreChunk(path, rows, end, added+batchAdded, updated+batchUpdated, skipped+batchSkipped))
+                    .addOnFailureListener(error -> {
+                        firestoreImportInProgress = false;
+                        updateFirestoreImportSelection();
+                        if (firestoreImportStatus != null) firestoreImportStatus.setText("Upload ఆగిపోయింది: " + error.getLocalizedMessage());
+                        status.setText("Firestore Import ఆగిపోయింది");
+                        Toast.makeText(this, "Import కాలేదు: " + error.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+                    });
+        }).addOnFailureListener(error -> {
+            firestoreImportInProgress = false;
+            updateFirestoreImportSelection();
+            if (firestoreImportStatus != null) firestoreImportStatus.setText("Firestore చదవలేకపోయాం: " + error.getLocalizedMessage());
+            status.setText("Firestore చదవలేకపోయాం");
+            Toast.makeText(this, "Firestore Import అనుమతి/కనెక్షన్ సమస్య: " + error.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+        });
+    }
+
+    private void dialogSafeRunSearch() {
+        if (activeBooksDialog != null && activeBooksDialog.isShowing()) activeBooksDialog.dismiss();
+        runSearch();
+    }
+
+    private void confirmDeleteBook(int index) {
+        if (index < 0 || index >= books.size()) return;
+        Book book = books.get(index);
+        new AlertDialog.Builder(this)
+                .setTitle("Delete Excel file?")
+                .setMessage("\"" + book.name + "\" will be removed from this app. This cannot be undone.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (d, which) -> {
+                    File file = new File(getFilesDir(), book.file);
+                    if (file.exists() && !file.delete()) {
+                        Toast.makeText(this, "ఫైల్ తొలగించలేకపోయాము. మళ్లీ ప్రయత్నించండి.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    books.remove(index);
+                    // Reset selection safely so an old index cannot point to another workbook.
+                    selectedBook = -1;
+                    saveBookList();
+                    results.removeAllViews();
+                    if (search != null) search.setText("");
+                    status.setVisibility(View.VISIBLE);
+                    status.setText("Deleted: " + book.name + " · " + books.size() + " file(s) remaining");
+                    if (activeBooksDialog != null && activeBooksDialog.isShowing()) activeBooksDialog.dismiss();
+                    Toast.makeText(this, "Excel file deleted", Toast.LENGTH_SHORT).show();
+                    showMenu();
+                }).show();
+    }
+
+    private void openPicker() {
+        openPicker(PICK_XLSX);
+    }
+
+    private void openPicker(int requestCode) {
+        if (excelUploadInProgress) {
+            Toast.makeText(this,"Excel ఫైల్ జోడింపు పూర్తయ్యే వరకు వేచి ఉండండి",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (isMenuScreenOpen()) {
+            excelUploadStatusText = "జోడించాల్సిన Excel ఫైల్‌ను ఎంచుకోండి…";
+            updateMenuExcelStatus();
+        }
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.ms-excel","application/octet-stream"});
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(i,requestCode);
+    }
+
+    private void exportFirestoreReport() {
+        if (selectedSource != SOURCE_FIRESTORE || cloudBook == null || cloudBook.rows.length() == 0) {
+            Toast.makeText(this, "ముందుగా Firestore రికార్డులను లోడ్ చేయండి", Toast.LENGTH_LONG).show(); return;
+        }
+        StringBuilder csv = new StringBuilder();
+        ArrayList<String> columns = new ArrayList<>(cloudBook.headers);
+        columns.add("Source Workbook"); columns.add("Excel Row");
+        appendCsvRow(csv, columns);
+        for (int i = 0; i < cloudBook.rows.length(); i++) {
+            JSONObject row = cloudBook.rows.optJSONObject(i); if (row == null) continue;
+            ArrayList<String> values = new ArrayList<>();
+            for (String header : cloudBook.headers) values.add(row.optString(header, ""));
+            values.add(row.optString("_sourceWorkbook", "")); values.add(row.optString("_row", ""));
+            appendCsvRow(csv, values);
+        }
+        pendingCloudReport = csv.toString();
+        Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        create.addCategory(Intent.CATEGORY_OPENABLE);
+        create.setType("text/csv");
+        create.putExtra(Intent.EXTRA_TITLE, "Firestore_Demand_Report_" + System.currentTimeMillis() + ".csv");
+        startActivityForResult(create, CREATE_FIRESTORE_REPORT);
+    }
+
+    private void appendCsvRow(StringBuilder csv, List<String> values) {
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) csv.append(',');
+            String value = values.get(i) == null ? "" : values.get(i);
+            csv.append('"').append(value.replace("\"", "\"\"")).append('"');
+        }
+        csv.append("\r\n");
+    }
+
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
+        super.onActivityResult(requestCode,resultCode,data);
+        if (requestCode == CREATE_FIRESTORE_REPORT && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            try (OutputStream out = getContentResolver().openOutputStream(data.getData(), "wt")) {
+                if (out == null) throw new IOException("Cannot write report file");
+                out.write(pendingCloudReport.getBytes(StandardCharsets.UTF_8));
+                Toast.makeText(this, "Firestore Report CSV సేవ్ అయింది.", Toast.LENGTH_LONG).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "Report సేవ్ కాలేదు: " + e.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+            }
+            pendingCloudReport = "";
+            return;
+        }
+        if(requestCode==PICK_XLSX || requestCode==PICK_FIRESTORE_XLSX) {
+            if(resultCode!=RESULT_OK || data==null || data.getData()==null) {
+                if(isMenuScreenOpen()) {
+                    excelUploadInProgress=false;
+                    excelUploadStatusText="ఫైల్ ఎంపిక రద్దు చేయబడింది";
+                    updateMenuExcelStatus();
+                }
+                return;
+            }
+            Uri uri=data.getData();
+            int grantFlags=data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            try { if(grantFlags!=0) getContentResolver().takePersistableUriPermission(uri,grantFlags); } catch(RuntimeException ignored) {}
+            startExcelImport(uri, requestCode == PICK_FIRESTORE_XLSX);
+        }
+    }
+
+    private void startExcelImport(Uri uri, boolean forFirestore) {
+        final boolean startedInMenu = isMenuScreenOpen();
+        excelUploadInProgress=true;
+        excelUploadStatusText="Excel ఫైల్ చదివి రికార్డులు జోడిస్తోంది…";
+        updateMenuExcelStatus();
+        new Thread(() -> {
+            File destination=null;
+            try {
+                String display=getDisplayName(uri);
+                File dir=new File(getFilesDir(),"workbooks");
+                if(!dir.exists() && !dir.mkdirs()) throw new IOException("Excel ఫోల్డర్ సృష్టించలేకపోయాం");
+                destination=new File(dir,"book_"+System.currentTimeMillis()+".xlsx");
+                try(InputStream in=getContentResolver().openInputStream(uri);
+                    OutputStream out=Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? Files.newOutputStream(destination.toPath()) : new FileOutputStream(destination)) {
+                    if(in==null) throw new IOException("ఫైల్ చదవలేకపోయాం");
+                    byte[] buffer=new byte[16384]; int count;
+                    while((count=in.read(buffer))!=-1) out.write(buffer,0,count);
+                }
+                Book imported=parseWorkbook(destination,display);
+                imported.sourceUri=uri.toString();
+                if(imported.rows.length()==0) throw new IOException("ఈ ఫైల్‌లో చదవగలిగే rows లేవు.");
+                runOnUiThread(() -> finishExcelImport(imported,display,startedInMenu,forFirestore));
+            } catch(Exception error) {
+                if(destination!=null && destination.exists()) destination.delete();
+                runOnUiThread(() -> failExcelImport(error));
+            }
+        },"excel-file-import").start();
+    }
+
+    private void finishExcelImport(Book book,String display,boolean startedInMenu,boolean forFirestore) {
+        books.add(book); saveBookList(); selectedBook=-1;
+        if (forFirestore) {
+            excelUploadInProgress = false;
+            excelUploadStatusText = "ఎక్సెల్ ఫైల్ జోడించబడింది";
+            showFirestoreImportPicker(book);
+            return;
+        }
+        selectExcelSource();
+        excelUploadInProgress=false;
+        excelUploadStatusText="✓ జోడించబడింది: "+display+" · "+book.rows.length()+" రికార్డులు";
+        if(excelSetupRequired && !startedInMenu) {
+            excelSetupRequired=false;
+            buildScreen();
+            status.setVisibility(View.VISIBLE);
+            status.setText(excelUploadStatusText);
+        } else if(isMenuScreenOpen()) {
+            showMenu();
+        } else {
+            if(search!=null) search.setText("");
+            if(results!=null) results.removeAllViews();
+            if(status!=null){ status.setVisibility(View.VISIBLE); status.setText(excelUploadStatusText); }
+        }
+        Toast.makeText(this,"Excel file added successfully",Toast.LENGTH_LONG).show();
+    }
+
+    private void failExcelImport(Exception error) {
+        excelUploadInProgress=false;
+        String message=error.getLocalizedMessage()==null?"ఫైల్ చదవలేకపోయాం":error.getLocalizedMessage();
+        excelUploadStatusText="✕ Excel జోడించలేదు: "+message;
+        if(isMenuScreenOpen()) updateMenuExcelStatus();
+        else if(status!=null){ status.setVisibility(View.VISIBLE); status.setText(excelUploadStatusText); }
+        Toast.makeText(this,"Excel చదవడంలో సమస్య: "+message,Toast.LENGTH_LONG).show();
+    }
+    private String getDisplayName(Uri uri) {
+        String name="Excel file";
+        try(Cursor c=getContentResolver().query(uri,null,null,null,null)) { if(c!=null && c.moveToFirst()){int ix=c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if(ix>=0) name=c.getString(ix);} } catch(Exception ignored){}
+        return name;
+    }
+
+    private void saveBookList() {
+        JSONArray a=new JSONArray(); for(Book b:books){JSONObject o=new JSONObject(); try{o.put("name",b.name);o.put("file",b.file);o.put("uri",b.sourceUri==null?"":b.sourceUri);a.put(o);}catch(Exception ignored){}}
+        prefs.edit().putString("books",a.toString()).apply();
+    }
+    private void loadSavedBooks() {
+        String saved=prefs.getString("books","[]");
+        try {
+            JSONArray a=new JSONArray(saved);
+            books.clear();
+            for(int i=0;i<a.length();i++) {
+                JSONObject o=a.getJSONObject(i);
+                File f=new File(getFilesDir(),o.getString("file"));
+                if(f.exists()){
+                    Book book=parseWorkbook(f,o.getString("name"));
+                    book.sourceUri=o.optString("uri","");
+                    books.add(book);
+                }
+            }
+        }
+        catch(Exception e){ prefs.edit().remove("books").apply(); }
+    }
+
+    // Lightweight XLSX reader: reads workbook worksheet XML, shared strings and inline strings.
+    private Book parseWorkbook(File file,String displayName) throws Exception {
+        HashMap<String,byte[]> entries=new HashMap<>();
+        try(InputStream fis = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? Files.newInputStream(file.toPath()) : new FileInputStream(file);
+            ZipInputStream zin=new ZipInputStream(fis)) {
+            ZipEntry ze; byte[] buf=new byte[8192];
+            while((ze=zin.getNextEntry())!=null){
+                if(!ze.isDirectory()){
+                    ByteArrayOutputStream out=new ByteArrayOutputStream();
+                    int n;
+                    while((n=zin.read(buf))>0) out.write(buf,0,n);
+                    entries.put(ze.getName(),out.toByteArray());
+                }
+                zin.closeEntry();
+            }
+        }
+        ArrayList<String> shared=new ArrayList<>();
+        byte[] ss=null;
+        for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
+            if (entry.getKey().toLowerCase(Locale.ROOT).endsWith("sharedstrings.xml")) {
+                ss = entry.getValue();
+                break;
+            }
+        }
+        if(ss!=null) {
+            XmlPullParser p=Xml.newPullParser();
+            p.setInput(new ByteArrayInputStream(ss),"UTF-8");
+            StringBuilder cur=null;
+            int ev;
+            while((ev=p.next())!=XmlPullParser.END_DOCUMENT){
+                if(ev==XmlPullParser.START_TAG){
+                    String tag=p.getName();
+                    if("si".equalsIgnoreCase(tag)) cur=new StringBuilder();
+                    else if("t".equalsIgnoreCase(tag)&&cur!=null){cur.append(p.nextText());}
+                } else if(ev==XmlPullParser.END_TAG){
+                    if("si".equalsIgnoreCase(p.getName())&&cur!=null){
+                        shared.add(cur.toString());
+                        cur=null;
+                    }
+                }
+            }
+        }
+        ArrayList<String> sheetNames=new ArrayList<>();
+        for(String k:entries.keySet()) {
+            if(k.toLowerCase(Locale.ROOT).matches(".*xl/worksheets/sheet[0-9]+\\.xml")) {
+                sheetNames.add(k);
+            }
+        }
+        Collections.sort(sheetNames,(a,b)->Integer.compare(sheetNumber(a),sheetNumber(b)));
+        JSONArray allRows=new JSONArray(); ArrayList<String> allHeaders=new ArrayList<>();
+        for(int i=0;i<sheetNames.size();i++) parseSheet(entries.get(sheetNames.get(i)),shared,allRows,allHeaders,i);
+        return new Book(displayName,file.getAbsolutePath().substring(getFilesDir().getAbsolutePath().length()+1),allRows,allHeaders);
+    }
+    private int sheetNumber(String s){try{return Integer.parseInt(s.replaceAll("[^0-9]",""));}catch(Exception e){return 0;}}
+    private int colIndex(String ref) {int n=0;for(int i=0;i<ref.length();i++){char c=ref.charAt(i);if(c>='A'&&c<='Z')n=n*26+(c-'A'+1);else break;}return Math.max(0,n-1);}
+
+    private void parseSheet(byte[] xml, ArrayList<String> shared, JSONArray out, ArrayList<String> headers, int worksheetIndex) throws Exception {
+        XmlPullParser p = Xml.newPullParser();
+        p.setInput(new ByteArrayInputStream(xml), "UTF-8");
+
+        ArrayList<ArrayList<String>> sheetRows = new ArrayList<>();
+        ArrayList<Integer> rowNumbers = new ArrayList<>();
+        HashSet<String> horizontallyMergedHeaderCells = new HashSet<>();
+
+        ArrayList<String> row = null;
+        String cellType = "", cellValue = "", cellRef = "";
+        boolean inCell = false, inInline = false;
+        int ev;
+        int rowNumberInSheet = 0;
+
+        while ((ev = p.next()) != XmlPullParser.END_DOCUMENT) {
+            if (ev == XmlPullParser.START_TAG) {
+                String tag = p.getName();
+                if ("row".equalsIgnoreCase(tag)) {
+                    row = new ArrayList<>();
+                    String rAttr = p.getAttributeValue(null, "r");
+                    if (rAttr != null) {
+                        try { rowNumberInSheet = Integer.parseInt(rAttr); } catch (Exception ignored) { rowNumberInSheet++; }
+                    } else {
+                        rowNumberInSheet++;
+                    }
+                } else if ("c".equalsIgnoreCase(tag) && row != null) {
+                    inCell = true;
+                    cellType = p.getAttributeValue(null, "t");
+                    cellRef = p.getAttributeValue(null, "r");
+                    cellValue = "";
+                } else if ("v".equalsIgnoreCase(tag) && inCell) {
+                    cellValue = p.nextText();
+                } else if ("is".equalsIgnoreCase(tag) && inCell) {
+                    inInline = true;
+                } else if ("t".equalsIgnoreCase(tag) && inCell && inInline) {
+                    cellValue += p.nextText();
+                } else if ("mergeCell".equalsIgnoreCase(tag)) {
+                    String mergeRef=p.getAttributeValue(null,"ref");
+                    if(mergeRef!=null && mergeRef.contains(":")){
+                        String[] range=mergeRef.split(":");
+                        String firstRow=range[0].replaceAll("[^0-9]","");
+                        String lastRow=range[1].replaceAll("[^0-9]","");
+                        int firstCol=colIndex(range[0]), lastCol=colIndex(range[1]);
+                        if(firstRow.equals(lastRow) && lastCol>firstCol){
+                            for(int col=firstCol;col<=lastCol;col++) horizontallyMergedHeaderCells.add(firstRow+":"+col);
+                        }
+                    }
+                }
+            } else if (ev == XmlPullParser.END_TAG) {
+                String tag = p.getName();
+                if ("is".equalsIgnoreCase(tag)) {
+                    inInline = false;
+                } else if ("c".equalsIgnoreCase(tag) && inCell && row != null) {
+                    String val = cellValue;
+                    if ("s".equalsIgnoreCase(cellType)) {
+                        try {
+                            int idx = Integer.parseInt(cellValue.trim());
+                            if (idx >= 0 && idx < shared.size()) {
+                                val = shared.get(idx);
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                    int ix = colIndex(cellRef);
+                    while (row.size() <= ix) row.add("");
+                    row.set(ix, val);
+                    inCell = false;
+                } else if ("row".equalsIgnoreCase(tag) && row != null) {
+                    boolean nonempty = false;
+                    for (String v : row) {
+                        if (v != null && !v.trim().isEmpty()) {
+                            nonempty = true;
+                            break;
+                        }
+                    }
+                    if (nonempty) {
+                        sheetRows.add(row);
+                        rowNumbers.add(rowNumberInSheet > 0 ? rowNumberInSheet : sheetRows.size() + 1);
+                    }
+                    row = null;
+                }
+            }
+        }
+
+        if (sheetRows.isEmpty()) return;
+
+        // Find max columns across all rows
+        int maxCols = 0;
+        for (ArrayList<String> rData : sheetRows) {
+            if (rData.size() > maxCols) maxCols = rData.size();
+        }
+
+        int headerIndex=-1;
+        boolean standardHeaderFound=false;
+        for(int i=0;i<sheetRows.size();i++) if(containsKnownHeader(sheetRows.get(i))){ headerIndex=i; standardHeaderFound=true; break; }
+        // If the workbook uses entirely custom headings, still treat its first
+        // plausible table-heading row as headings instead of assigning fixed fields.
+        if(headerIndex<0) for(int i=0;i<sheetRows.size();i++) if(isGenericHeaderRow(sheetRows.get(i))){ headerIndex=i; break; }
+        int headerEnd=headerIndex<0?0:headerIndex+1;
+        if(headerIndex>=0){
+            int scanEnd=Math.min(sheetRows.size(),headerIndex+6);
+            for(int ri=headerIndex+1;ri<scanEnd;ri++){
+                ArrayList<String> candidateRow=sheetRows.get(ri);
+                boolean mergedGroupOnRow=hasMergedHeaderCellOnRow(rowNumbers.get(ri),horizontallyMergedHeaderCells);
+                boolean mergedGroupAbove=hasMergedHeaderCellOnRow(rowNumbers.get(ri-1),horizontallyMergedHeaderCells);
+                int nonemptyCells=0;
+                for(String cell:candidateRow) if(cell!=null && !cell.trim().isEmpty()) nonemptyCells++;
+                boolean mergedGroupRow=mergedGroupOnRow && (nonemptyCells<=1 || isGenericHeaderRow(candidateRow));
+                boolean mergedGroupContinues=standardHeaderFound && mergedGroupAbove && isGenericHeaderRow(candidateRow);
+                if(!containsKnownHeader(candidateRow) && !mergedGroupContinues && !mergedGroupRow) break;
+                headerEnd=ri+1;
+            }
+        }
+
+        ArrayList<String> resolvedHeaders=new ArrayList<>();
+        int[] resolvedHeaderRows=new int[maxCols];
+        Arrays.fill(resolvedHeaderRows,-1);
+        for(int col=0;col<maxCols;col++) resolvedHeaders.add("");
+        if(headerIndex>=0){
+            for(int ri=headerIndex;ri<headerEnd;ri++){
+                ArrayList<String> candidateRow=sheetRows.get(ri);
+                int physicalRow=rowNumbers.get(ri);
+                for(int col=0;col<candidateRow.size() && col<maxCols;col++){
+                    String raw=candidateRow.get(col)==null?"":candidateRow.get(col).trim();
+                    if(raw.isEmpty() || horizontallyMergedHeaderCells.contains(physicalRow+":"+col)) continue;
+                    resolvedHeaders.set(col,raw);
+                    resolvedHeaderRows[col]=ri;
+                }
+            }
+        }
+
+        int receiptCol=-1, paidCol=-1, paidAmountCol=-1, receiptHeaderRowIndex=-1, paidHeaderRowIndex=-1, paidAmountHeaderRowIndex=-1;
+        int mobileCol=-1, parentNameCol=-1, arrearsCol=-1;
+        int ownerNameCol=-1, fatherNameCol=-1;
+        for(int col=0;col<resolvedHeaders.size();col++){
+            String raw=resolvedHeaders.get(col)==null?"":resolvedHeaders.get(col).trim();
+            String value=raw.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]","");
+            if(value.equals("arrears")) arrearsCol=col;
+            if(value.contains("ownername") || value.equals("nameofowner")) ownerNameCol=col;
+            if(value.contains("fatherhusbandname") || value.equals("fathername") || value.equals("husbandname")
+                    || value.equals("fatherhusband")){ fatherNameCol=col; parentNameCol=col; }
+            if(value.equals("mobilenumber") || value.equals("mobileno")) mobileCol=col;
+            if(receiptCol<0 && ((value.contains("receipt") || value.contains("reciept") || value.contains("ricipt") || value.contains("riciept"))
+                    && (value.endsWith("no") || value.endsWith("number") || value.equals("receipt") || value.equals("reciept")))){
+                receiptCol=col; receiptHeaderRowIndex=resolvedHeaderRows[col];
+            }
+            if(paidCol<0 && (value.equals("paid") || value.equals("paidstatus"))){ paidCol=col; paidHeaderRowIndex=resolvedHeaderRows[col]; }
+            if(paidAmountCol<0 && (value.equals("paidamount") || value.equals("amountpaid")
+                    || value.equals("amountcollected") || value.equals("paymentamount"))){
+                paidAmountCol=col; paidAmountHeaderRowIndex=resolvedHeaderRows[col];
+            }
+        }
+        if(headerIndex<0){
+            if(fatherNameCol<0) fatherNameCol=4;
+            if(ownerNameCol<0) ownerNameCol=3;
+            if(arrearsCol<0) arrearsCol=mobileCol==5?6:5;
+        }
+        if(parentNameCol<0) parentNameCol=fatherNameCol;
+        boolean receiptHeaderMissing=receiptCol<0;
+        boolean paidHeaderMissing=paidCol<0;
+        boolean paidAmountHeaderMissing=paidAmountCol<0;
+        if(receiptHeaderMissing) receiptCol=maxCols;
+        if(paidHeaderMissing) paidCol=maxCols+(receiptHeaderMissing?1:0);
+        if(paidAmountHeaderMissing) paidAmountCol=maxCols+(receiptHeaderMissing?1:0)+(paidHeaderMissing?1:0);
+
+        ArrayList<String> localHeaders = new ArrayList<>();
+        Map<Integer, String> colToHeaderMap = new LinkedHashMap<>();
+        String[] fixedNames=mobileCol==5?FIXED_COLUMN_NAMES_WITH_MOBILE:FIXED_COLUMN_NAMES;
+
+        for (int col = 0; col < maxCols; col++) {
+            String rawHeader=col<resolvedHeaders.size()?resolvedHeaders.get(col):"";
+            String headerName;
+            if(headerIndex>=0){
+                if(rawHeader==null || rawHeader.trim().isEmpty()){
+                    boolean columnHasData=false;
+                    for(int dataRow=headerEnd;dataRow<sheetRows.size();dataRow++){
+                        ArrayList<String> candidate=sheetRows.get(dataRow);
+                        if(col<candidate.size() && candidate.get(col)!=null && !candidate.get(col).trim().isEmpty()){
+                            columnHasData=true;
+                            break;
+                        }
+                    }
+                    if(!columnHasData) continue;
+                    headerName=BLANK_HEADER_PREFIX+(col+1);
+                } else {
+                    headerName=canonicalSourceHeader(rawHeader);
+                }
+            } else if(col==receiptCol){
+                headerName="Receipt Book No";
+            } else if(col==paidCol){
+                headerName="Paid";
+            } else if(col==paidAmountCol){
+                headerName="Paid Amount";
+            } else if(col==mobileCol){
+                headerName="Mobile Number";
+            } else if(col<fixedNames.length){
+                headerName=fixedNames[col];
+            } else if(rawHeader!=null && !rawHeader.trim().isEmpty()){
+                headerName=rawHeader.trim();
+            } else {
+                continue;
+            }
+            if(col==receiptCol) headerName="Receipt Book No";
+            else if(col==paidCol) headerName="Paid";
+            else if(col==paidAmountCol) headerName="Paid Amount";
+            else if(col==mobileCol) headerName="Mobile Number";
+            if(headerName==null || headerName.trim().isEmpty()) continue;
+            if(localHeaders.contains(headerName)){
+                int duplicate=2;
+                while(localHeaders.contains(headerName+" ("+duplicate+")")) duplicate++;
+                headerName=headerName+" ("+duplicate+")";
+            }
+            colToHeaderMap.put(col, headerName);
+            localHeaders.add(headerName);
+        }
+
+        for (String h : localHeaders) {
+            if (!headers.contains(h)) headers.add(h);
+        }
+
+        // Populate data rows into JSON
+        for (int r = 0; r < sheetRows.size(); r++) {
+            ArrayList<String> rData = sheetRows.get(r);
+
+            // Ignore title rows before the table header and all header tiers.
+            if (headerIndex>=0 && r<headerEnd) continue;
+
+            JSONObject obj = new JSONObject();
+            boolean hasAnyData = false;
+
+            for (Map.Entry<Integer, String> entry : colToHeaderMap.entrySet()) {
+                int col = entry.getKey();
+                String hName = entry.getValue();
+                String val = (col < rData.size() && rData.get(col) != null) ? rData.get(col).replace('\u00A0',' ').trim() : "";
+                if("House Number".equals(hName)) val=val.replaceAll("\\s*-\\s*","-");
+                if("Arrears".equals(hName) && val.isEmpty()) val="0";
+                if(isMoneyField(hName) && !val.isEmpty()) val=normalizeMoneyValue(val);
+                obj.put(hName, val);
+                if (!val.isEmpty()) hasAnyData = true;
+            }
+
+            if (hasAnyData) {
+                obj.put("_headers", new JSONArray(localHeaders));
+                obj.put("_row", rowNumbers.get(r));
+                obj.put("_sheet", worksheetIndex);
+                obj.put("_receiptCol", receiptCol);
+                obj.put("_paidCol", paidCol);
+                obj.put("_paidAmountCol", paidAmountCol);
+                obj.put("_headerRow", headerIndex>=0?rowNumbers.get(headerIndex):0);
+                obj.put("_receiptHeaderRow", receiptHeaderRowIndex>=0?rowNumbers.get(receiptHeaderRowIndex):0);
+                obj.put("_paidHeaderRow", paidHeaderRowIndex>=0?rowNumbers.get(paidHeaderRowIndex):0);
+                obj.put("_paidAmountHeaderRow", paidAmountHeaderRowIndex>=0?rowNumbers.get(paidAmountHeaderRowIndex):0);
+                obj.put("_arrearsCol", arrearsCol);
+                obj.put("_ownerNameCol", ownerNameCol);
+                obj.put("_fatherNameCol", fatherNameCol);
+                obj.put("_mobileCol", mobileCol);
+                obj.put("_mobileInsertCol", parentNameCol+1);
+                obj.put("_receiptHeaderMissing", receiptHeaderMissing);
+                obj.put("_paidHeaderMissing", paidHeaderMissing);
+                obj.put("_paidAmountHeaderMissing", paidAmountHeaderMissing);
+                out.put(obj);
+            }
+        }
+    }
+
+    private boolean containsKnownHeader(ArrayList<String> row){
+        for(String val:row){
+            if(val!=null){
+                String v=val.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]","");
+                if(v.equals("sno") || v.equals("slno") || v.equals("serialno") || v.equals("serialnumber")
+                        || v.equals("asmtno") || v.equals("assessmentno") || v.equals("ownername") || v.equals("nameofowner")
+                        || v.equals("housenumber") || v.equals("houseno") || v.equals("fatherhusbandname")
+                        || v.equals("fathername") || v.equals("husbandname") || v.equals("arrears") || v.equals("total")
+                        || v.equals("housetax") || v.equals("librarycess") || v.equals("lightingtax5")
+                        || v.equals("5added") || v.equals("5percentadded") || v.equals("fiveadded")
+                        || v.equals("fivepercentadded") || v.equals("lightingtax5percent")
+                        || v.equals("totalamount") || v.equals("mobilenumber") || v.equals("mobileno")
+                        || v.equals("paid") || v.equals("paidstatus") || v.equals("receiptno") || v.equals("receiptnumber")
+                        || v.equals("recieptno") || v.equals("recieptnumber") || v.equals("riciptno")
+                        || v.equals("ricieptno") || v.equals("ricieptnumber") || v.equals("date") || v.equals("amount")
+                        || v.equals("paidamount")) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isGenericHeaderRow(ArrayList<String> row){
+        int nonempty=0, textCells=0;
+        for(String value:row){
+            if(value==null || value.trim().isEmpty()) continue;
+            nonempty++;
+            String cleaned=value.trim().replace('\u00A0',' ');
+            if(cleaned.matches(".*[A-Za-z].*") && !cleaned.matches("[A-Za-z]?\\d+[A-Za-z]?")) textCells++;
+        }
+        return nonempty>=2 && textCells>=2 && textCells*100/nonempty>=60;
+    }
+
+    private boolean hasMergedHeaderCellOnRow(int physicalRow,HashSet<String> mergedCells){
+        String prefix=physicalRow+":";
+        for(String cell:mergedCells) if(cell.startsWith(prefix)) return true;
+        return false;
+    }
+
+    private String canonicalSourceHeader(String rawHeader){
+        String raw=rawHeader==null?"":rawHeader.trim();
+        String value=raw.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]","");
+        if(value.equals("sno") || value.equals("slno") || value.equals("serialno") || value.equals("serialnumber")) return "S.NO";
+        if(value.equals("asmtno") || value.equals("assessmentno") || value.equals("assessmentnumber")) return "ASMTNo";
+        if(value.equals("housenumber") || value.equals("houseno") || value.equals("hno") || value.equals("doorno")) return "House Number";
+        if(value.contains("ownername") || value.equals("nameofowner")) return "Owner Name";
+        if(value.equals("fatherhusbandname") || value.equals("fathername") || value.equals("husbandname") || value.equals("fatherhusband")) return "Father/Husband name";
+        if(value.equals("mobilenumber") || value.equals("mobileno")) return "Mobile Number";
+        if(value.equals("arrears")) return "Arrears";
+        if(value.equals("housetax")) return "House Tax";
+        if(value.equals("librarycess")) return "Library Cess";
+        if(value.equals("5added") || value.equals("5percentadded") || value.equals("fivepercentadded")
+                || value.equals("lightingtax5") || value.equals("lightingtax5percent")) return "Lighting Tax (5 %)";
+        if(value.equals("total") || value.equals("totalamount")) return "Total";
+        if(value.contains("receipt") || value.contains("reciept") || value.contains("ricipt") || value.contains("riciept")) return "Receipt Book No";
+        if(value.equals("paid") || value.equals("paidstatus")) return "Paid";
+        if(value.equals("paidamount") || value.equals("amountpaid")
+                || value.equals("amountcollected") || value.equals("paymentamount")) return "Paid Amount";
+        return raw;
+    }
+
+    private boolean isMoneyField(String header){
+        return "Arrears".equals(header) || "House Tax".equals(header) || "Library Cess".equals(header)
+                || "Lighting Tax (5 %)".equals(header) || "Amount".equals(header)
+                || "Paid Amount".equals(header) || "Total".equals(header);
+    }
+
+    private String normalizeMoneyValue(String value){
+        try{
+            java.math.BigDecimal number=new java.math.BigDecimal(value.trim());
+            if(number.scale()>2) number=number.setScale(2,java.math.RoundingMode.HALF_UP);
+            return number.stripTrailingZeros().toPlainString();
+        }catch(Exception ignored){return value;}
+    }
+
+    private void runSearch() {
+        String q=search.getText().toString().trim().toLowerCase(Locale.ROOT);
+        ((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(search.getWindowToken(),0);
+        results.removeAllViews();
+        if(q.isEmpty()){
+            firestoreSearchGeneration++;
+            cloudLoading=false;
+            status.setVisibility(View.GONE);
+            return;
+        }
+        status.setVisibility(View.VISIBLE);
+        if (selectedSource == SOURCE_FIRESTORE) { runFirestoreSearch(q); return; }
+        if (selectedSource == SOURCE_ALL) { runAllSourcesSearch(q); return; }
+        ArrayList<SearchHit> found=new ArrayList<>();
+        int from=selectedBook<0?0:selectedBook;
+        int to=selectedBook<0?books.size():Math.min(books.size(),selectedBook+1);
+        for(int bi=from;bi<to;bi++){
+            Book b=books.get(bi);
+            for(int ri=0;ri<b.rows.length();ri++){
+                JSONObject r=b.rows.optJSONObject(ri); if(r==null)continue;
+                boolean hit=false;
+                for(String h:b.headers) if(r.optString(h,"").toLowerCase(Locale.ROOT).contains(q)){hit=true;break;}
+                if(hit) found.add(new SearchHit(r,b));
+            }
+        }
+        status.setText("Results: "+found.size()+(selectedBook<0?" · All files":" · "+(selectedBook < books.size() ? books.get(selectedBook).name : "")));
+        renderSearchResults(found);
+    }
+
+    private boolean recordMatches(JSONObject record, List<String> headers, String query) {
+        for (String header : headers) if (record.optString(header, "").toLowerCase(Locale.ROOT).contains(query)) return true;
+        return false;
+    }
+
+    private String normalizedHeader(String value) {
+        return value == null ? "" : value.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
+    }
+
+    private String normalizeIdentityPart(String value) {
+        return value == null ? "" : value.trim().toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
+    }
+
+    private ArrayList<String> buildFirestoreSearchSubstrings(Map<String, Object> fields) {
+        LinkedHashSet<String> terms = new LinkedHashSet<>();
+        if (fields == null) return new ArrayList<>();
+        for (Object rawValue : fields.values()) {
+            if (rawValue == null) continue;
+            String normalized = normalizeFirestoreSearchKey(String.valueOf(rawValue));
+            if (normalized.length() < 2) continue;
+            int[] points = normalized.codePoints().toArray();
+            for (int start = 0; start < points.length; start++) {
+                int endLimit = Math.min(points.length, start + FIRESTORE_SEARCH_TERM_MAX_LENGTH);
+                for (int end = start + 2; end <= endLimit; end++) {
+                    terms.add(new String(points, start, end - start));
+                    if (terms.size() >= FIRESTORE_SEARCH_SUBSTRING_LIMIT) return new ArrayList<>(terms);
+                }
+            }
+        }
+        return new ArrayList<>(terms);
+    }
+
+    private String mapFieldValue(Map<String, Object> fields, String... wantedHeaders) {
+        if (fields == null) return "";
+        for (String wanted : wantedHeaders) {
+            String wantedKey = normalizedHeader(wanted);
+            for (Map.Entry<String, Object> entry : fields.entrySet()) {
+                if (normalizedHeader(entry.getKey()).equals(wantedKey) && entry.getValue() != null) {
+                    String value = String.valueOf(entry.getValue()).trim();
+                    if (!value.isEmpty()) return value;
+                }
+            }
+        }
+        return "";
+    }
+
+    private String normalizeHouseNumber(String value){
+        if(value==null) return "";
+        return value.replace('\u00A0',' ').replace('\u2013','-').replace('\u2014','-').trim()
+                .toLowerCase(Locale.ROOT).replaceAll("\\s*([-/.])\\s*","$1").replaceAll("\\s+","");
+    }
+
+    private String recordField(JSONObject record, String... wantedHeaders) {
+        for (String wanted : wantedHeaders) {
+            String key = normalizedHeader(wanted);
+            java.util.Iterator<String> keys = record.keys();
+            while (keys.hasNext()) {
+                String actual = keys.next();
+                if (normalizedHeader(actual).equals(key)) {
+                    String value = record.optString(actual, "").trim();
+                    if (!value.isEmpty()) return value;
+                }
+            }
+        }
+        return "";
+    }
+
+    private String recordIdentity(Book book, JSONObject record) {
+        String house = recordField(record, "House Number", "House No", "H.No", "Door No");
+        String owner = recordField(record, "Owner Name", "Name");
+        if (!house.isEmpty() && !owner.isEmpty()) return "person|" + normalizeHouseNumber(house) + "|" + normalizeIdentityPart(owner);
+        String assessment = recordField(record, "ASMTNo", "Assessment No");
+        if (!assessment.isEmpty()) return "assessment|" + normalizeIdentityPart(assessment) + "|" + normalizeIdentityPart(house);
+        String source = record.optString("_sourceWorkbook", book.name).trim().toLowerCase(Locale.ROOT);
+        String sheet = record.optString("_sheet", "0");
+        String row = record.optString("_row", "");
+        return "source|" + source + "|" + sheet + "|" + row;
+    }
+
+    private String demandType(Book book, JSONObject record) {
+        String type = record.optString("_demandType", "").trim();
+        if (type.isEmpty()) type = book.name.toLowerCase(Locale.ROOT).contains("offline") ? "Offline" : "Online";
+        if (type.toLowerCase(Locale.ROOT).contains("offline")) return "Offline";
+        if (type.toLowerCase(Locale.ROOT).contains("online")) return "Online";
+        return type;
+    }
+
+    private String sourceLabel(Book book, JSONObject record) {
+        String type = demandType(book, record);
+        return (book.firestore ? "Firestore" : "Excel") + " (" + type + ")";
+    }
+
+    private String recordSourceText(Book book, JSONObject record) {
+        String workbook = book.firestore ? record.optString("_sourceWorkbook", "Excel file") : book.name;
+        String row = record.optString("_row", "").trim();
+        String text = book.firestore
+                ? "Firestore " + demandType(book, record) + ", " + workbook
+                : "Excel, " + workbook;
+        if (!row.isEmpty()) text += ", Row " + row;
+        return text;
+    }
+
+    private void addMatchingBookHits(LinkedHashMap<String, SearchHit> combined, Book book, String query) {
+        if (book == null || book.rows == null) return;
+        for (int i = 0; i < book.rows.length(); i++) {
+            JSONObject record = book.rows.optJSONObject(i);
+            if (record == null) continue;
+            if (book.firestore && !matchesFirestoreDemandFilter(book,record)) continue;
+            if (!recordMatches(record, book.headers, query)) continue;
+            String identity = recordIdentity(book, record);
+            String label = sourceLabel(book, record);
+            SearchHit existing = combined.get(identity);
+            if (existing == null) {
+                SearchHit hit = new SearchHit(record, book);
+                hit.sourceLabel = label;
+                combined.put(identity, hit);
+            } else if (!Arrays.asList(existing.sourceLabel.split(" · ")).contains(label)) {
+                existing.sourceLabel = existing.sourceLabel + " · " + label;
+            }
+        }
+    }
+
+    private void runAllSourcesSearch(String query) {
+        if (!firebaseConfigured || firebaseAuth == null || cloudDb == null || firebaseAuth.getCurrentUser() == null) {
+            LinkedHashMap<String, SearchHit> combined = new LinkedHashMap<>();
+            for (Book book : books) addMatchingBookHits(combined, book, query);
+            status.setText("All sources · Firestore కోసం sign in చేయండి · Excel " + combined.size() + " matches");
+            renderSearchResults(new ArrayList<>(combined.values()));
+            return;
+        }
+        loadFirestoreSearchResults(query);
+    }
+
+    private void runFirestoreSearch(String query) {
+        if (!firebaseConfigured || firebaseAuth == null || cloudDb == null) {
+            status.setText("Firestore సెటప్ అవసరం · Firebase కాన్ఫిగరేషన్ జోడించండి");
+            showEmptySearchMessage("Firebase సెటప్ పూర్తయ్యాక Firestore రికార్డులు కనిపిస్తాయి"); return;
+        }
+        if (firebaseAuth.getCurrentUser() == null) {
+            status.setText("Firestore రికార్డుల కోసం సైన్ ఇన్ చేయండి");
+            showCloudLoginDialog(); return;
+        }
+        loadFirestoreSearchResults(query);
+    }
+
+    private String normalizeFirestoreSearchKey(String value) {
+        if (value == null) return "";
+        return value.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
+    }
+
+    private com.google.firebase.firestore.Query firestoreSearchQuery(String searchKey) {
+        com.google.firebase.firestore.Query query = cloudDb.collection(firestoreRecordsPath())
+                .whereArrayContains("searchSubstrings", searchKey);
+        if (!"All".equalsIgnoreCase(firestoreDemandFilter)) {
+            query = query.whereEqualTo("demandType", firestoreDemandFilter);
+        }
+        return query;
+    }
+
+    private void loadFirestoreSearchResults(String rawQuery) {
+        String searchKey = normalizeFirestoreSearchKey(rawQuery);
+        if (searchKey.length() < 2) {
+            cloudLoading = false;
+            status.setText("కనీసం 2 అక్షరాలు లేదా అంకెలు నమోదు చేయండి");
+            showEmptySearchMessage("Firestore‌లో వెతకడానికి కనీసం 2 అక్షరాలు నమోదు చేయండి");
+            return;
+        }
+        if (searchKey.length() > FIRESTORE_SEARCH_TERM_MAX_LENGTH) {
+            cloudLoading = false;
+            status.setText("Firestore వెతుకుడు 32 అక్షరాల వరకు మాత్రమే");
+            showEmptySearchMessage("వెతుకుడు పదాన్ని 32 అక్షరాల లోపు కుదించండి");
+            return;
+        }
+        activeFirestoreSearch = searchKey;
+        firestoreSearchHits.clear();
+
+        int requestGeneration = ++firestoreSearchGeneration;
+        cloudLoading = true;
+        status.setText("Firestore‌లో సరిపడే రికార్డులు వెతుకుతున్నాం…");
+        firestoreSearchQuery(searchKey).get(com.google.firebase.firestore.Source.SERVER)
+                .addOnSuccessListener(snapshot -> {
+                    if (requestGeneration != firestoreSearchGeneration || !searchKey.equals(activeFirestoreSearch)) return;
+                    cloudLoading = false;
+                    if (cloudBook == null || !firestoreRecordsPath().equals(cloudBook.collectionPath)) {
+                        cloudBook = new Book("Firestore Cloud", null, new JSONArray(), new ArrayList<>());
+                        cloudBook.firestore = true;
+                        cloudBook.collectionPath = firestoreRecordsPath();
+                    }
+                    for (DocumentSnapshot document : snapshot.getDocuments()) {
+                        JSONObject row = firestoreDocumentToRow(document);
+                        firestoreSearchHits.add(new SearchHit(row, cloudBook));
+                    }
+                    rebuildCloudBookFromSearchHits();
+                    renderFirestoreSearchResults(rawQuery);
+                })
+                .addOnFailureListener(error -> {
+                    if (requestGeneration != firestoreSearchGeneration) return;
+                    cloudLoading = false;
+                    status.setText("Firestore query విఫలమైంది");
+                    results.removeAllViews();
+                    String message = error.getLocalizedMessage() == null ? "తెలియని సమస్య" : error.getLocalizedMessage();
+                    if (message.toLowerCase(Locale.ROOT).contains("index")) {
+                        showEmptySearchMessage("Firestore search index సిద్ధమైన తర్వాత మళ్లీ ప్రయత్నించండి");
+                    } else {
+                        showEmptySearchMessage("Firestore నుంచి ఫలితాలు తెప్పించలేకపోయాం");
+                    }
+                    Toast.makeText(this, "Firestore query సమస్య: " + message, Toast.LENGTH_LONG).show();
+                });
+    }
+
+    private void renderFirestoreSearchResults(String rawQuery) {
+        results.removeAllViews();
+        if (selectedSource == SOURCE_ALL) {
+            LinkedHashMap<String, SearchHit> combined = new LinkedHashMap<>();
+            for (SearchHit hit : firestoreSearchHits) {
+                if (!matchesFirestoreDemandFilter(hit.book, hit.record)) continue;
+                String identity = recordIdentity(hit.book, hit.record);
+                hit.sourceLabel = sourceLabel(hit.book, hit.record);
+                combined.put(identity, hit);
+            }
+            for (Book book : books) addMatchingBookHits(combined, book, rawQuery);
+            status.setText("All sources · " + combined.size() + " matches · Firestore query + Excel");
+            renderSearchResults(new ArrayList<>(combined.values()));
+        } else {
+            status.setText("Firestore " + firestoreDemandFilter + " ఫలితాలు: " + firestoreSearchHits.size());
+            renderSearchResults(new ArrayList<>(firestoreSearchHits));
+        }
+    }
+
+    private boolean matchesFirestoreDemandFilter(Book book,JSONObject record){
+        if("All".equalsIgnoreCase(firestoreDemandFilter)) return true;
+        return firestoreDemandFilter.equalsIgnoreCase(demandType(book,record));
+    }
+
+    private void showDemandReport(boolean paidReport) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(Color.rgb(248,249,250));
+        applySafeWindowInsets(page,0,4,8);
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setPadding(dp(14),dp(12),dp(14),dp(12));
+        TextView back = label("‹",34,Color.rgb(35,45,42),true);
+        back.setGravity(Gravity.CENTER);
+        back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
+        toolbar.addView(back,new LinearLayout.LayoutParams(dp(46),dp(46)));
+        TextView title = label(paidReport ? "Paid List Report" : "Unpaid List Report",19,Color.rgb(25,75,52),true);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0,-2,1);
+        titleParams.leftMargin=dp(12);
+        toolbar.addView(title,titleParams);
+        page.addView(toolbar);
+        back.setOnClickListener(v -> returnToMainScreen());
+
+        TextView prompt = label("రిపోర్ట్ కోసం డిమాండ్ రకాన్ని ఎంచుకోండి",15,Color.rgb(82,98,88),false);
+        prompt.setPadding(dp(20),dp(14),dp(20),dp(12));
+        page.addView(prompt);
+
+        TextView online = createDemandReportSourceOption("Online Demand", "ఆన్‌లైన్ రికార్డుల రిపోర్ట్");
+        LinearLayout.LayoutParams optionParams = new LinearLayout.LayoutParams(-1,-2);
+        optionParams.setMargins(dp(16),dp(5),dp(16),dp(9));
+        page.addView(online,optionParams);
+        online.setOnClickListener(v -> loadFirestoreDemandReport(paidReport,"Online"));
+
+        TextView offline = createDemandReportSourceOption("Offline Demand", "ఆఫ్‌లైన్ రికార్డుల రిపోర్ట్");
+        LinearLayout.LayoutParams offlineParams = new LinearLayout.LayoutParams(-1,-2);
+        offlineParams.setMargins(dp(16),dp(5),dp(16),dp(9));
+        page.addView(offline,offlineParams);
+        offline.setOnClickListener(v -> loadFirestoreDemandReport(paidReport,"Offline"));
+        showFullScreenPage(page,null);
+    }
+
+    private TextView createDemandReportSourceOption(String title, String subtitle) {
+        TextView option = label(title + "\n" + subtitle,16,Color.rgb(35,65,48),true);
+        option.setPadding(dp(18),dp(17),dp(18),dp(17));
+        option.setBackground(shape(Color.WHITE,dp(14),Color.rgb(215,230,219)));
+        option.setClickable(true);
+        option.setFocusable(true);
+        return option;
+    }
+
+    private void loadFirestoreDemandReport(boolean paidReport, String demandType) {
+        if (!firebaseConfigured || firebaseAuth == null || cloudDb == null) {
+            showFirebaseSetupMessage();
+            return;
+        }
+        if (firebaseAuth.getCurrentUser() == null) {
+            pendingDemandReport = paidReport;
+            pendingDemandReportType = demandType;
+            showCloudLoginDialog();
+            return;
+        }
+
+        final View loadingPage = createReportLoadingPage(paidReport,demandType);
+        showFullScreenPage(loadingPage,null);
+        com.google.firebase.firestore.CollectionReference collection = cloudDb.collection(firestoreRecordsPath());
+        ArrayList<Task<QuerySnapshot>> lookups = new ArrayList<>();
+        lookups.add(collection.whereEqualTo("demandType",demandType).get());
+        // Older Online records were imported before demandType was stored on the document.
+        // Include that workbook explicitly so its Online rows still appear in this report.
+        if ("Online".equals(demandType)) {
+            lookups.add(collection.whereEqualTo("sourceWorkbook",LEGACY_ONLINE_SOURCE_WORKBOOK).get());
+        }
+        Tasks.whenAllSuccess(lookups).addOnSuccessListener(foundSnapshots -> {
+            LinkedHashMap<String,DocumentSnapshot> documents = new LinkedHashMap<>();
+            for (Object result : foundSnapshots) {
+                if (!(result instanceof QuerySnapshot)) continue;
+                for (DocumentSnapshot document : ((QuerySnapshot)result).getDocuments()) {
+                    if (demandType.equals(firestoreDocumentDemandType(document))) documents.put(document.getId(),document);
+                }
+            }
+            ArrayList<DocumentSnapshot> reportDocuments = new ArrayList<>(documents.values());
+            new Thread(() -> {
+                try {
+                    Book reportBook = createFirestoreReportBook(reportDocuments,demandType);
+                    LinkedHashMap<String,SearchHit> unique = new LinkedHashMap<>();
+                    addReportBook(unique,reportBook);
+                    ArrayList<SearchHit> reportRows = new ArrayList<>();
+                    double amountTotal = 0;
+                    double recordedPaidTotal = 0;
+                    for (SearchHit hit : unique.values()) {
+                        boolean isPaid = isPaidYes(hit.record);
+                        if (paidReport == isPaid) {
+                            reportRows.add(hit);
+                            amountTotal += unpaidAmount(hit.record);
+                            if (paidReport) recordedPaidTotal += parseMoneyValue(reportAmount(hit.record));
+                        }
+                    }
+                    final double total = amountTotal;
+                    final double recordedTotal = recordedPaidTotal;
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed() || currentScreenView != loadingPage) return;
+                        showDemandReportScreen(paidReport,demandType,reportRows,total,recordedTotal);
+                    });
+                } catch (RuntimeException reportError) {
+                    android.util.Log.e("DemandReport", "Unable to prepare demand report", reportError);
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed() || currentScreenView != loadingPage) return;
+                        showDemandReport(paidReport);
+                        Toast.makeText(this,"రిపోర్ట్ సిద్ధం కాలేదు. మళ్లీ ప్రయత్నించండి.",Toast.LENGTH_LONG).show();
+                    });
+                }
+            },"demand-report-process").start();
+        }).addOnFailureListener(error -> {
+            if (isFinishing() || isDestroyed() || currentScreenView != loadingPage) return;
+            showDemandReport(paidReport);
+            Toast.makeText(this,"Firestore రిపోర్ట్ డేటా చదవలేకపోయాం: "+error.getLocalizedMessage(),Toast.LENGTH_LONG).show();
+        });
+    }
+
+    private String firestoreDocumentDemandType(DocumentSnapshot document) {
+        String type = document.getString("demandType");
+        if (type != null && !type.trim().isEmpty()) return type.trim();
+        String workbook = document.getString("sourceWorkbook");
+        return workbook != null && workbook.toLowerCase(Locale.ROOT).contains("offline") ? "Offline" : "Online";
+    }
+
+    private Book createFirestoreReportBook(ArrayList<DocumentSnapshot> documents, String demandType) {
+        Book book = new Book("Firestore Cloud",null,new JSONArray(),new ArrayList<>());
+        book.firestore = true;
+        book.collectionPath = firestoreRecordsPath();
+        LinkedHashSet<String> allHeaders = new LinkedHashSet<>();
+        for (DocumentSnapshot document : documents) {
+            Map<String,Object> fields = (Map<String,Object>)document.get("fields");
+            Object rawHeaders = document.get("headers");
+            ArrayList<String> recordHeaders = new ArrayList<>();
+            if (rawHeaders instanceof List) for (Object header : (List<?>)rawHeaders) {
+                String name = String.valueOf(header);
+                if (!recordHeaders.contains(name)) recordHeaders.add(name);
+                allHeaders.add(name);
+            }
+            JSONObject row = new JSONObject();
+            if (fields != null) for (Map.Entry<String,Object> entry : fields.entrySet()) {
+                try { row.put(entry.getKey(),entry.getValue()==null?"":String.valueOf(entry.getValue())); } catch (Exception ignored) {}
+                if (!recordHeaders.contains(entry.getKey())) recordHeaders.add(entry.getKey());
+                allHeaders.add(entry.getKey());
+            }
+            try {
+                String workbook = document.getString("sourceWorkbook");
+                row.put("_headers",new JSONArray(recordHeaders));
+                row.put("_firestoreId",document.getId());
+                row.put("_row",document.getLong("sourceRow")==null?"":String.valueOf(document.getLong("sourceRow")));
+                row.put("_sheet",document.getLong("sourceSheet")==null?0:document.getLong("sourceSheet"));
+                row.put("_sourceWorkbook",workbook==null?"Firestore record":workbook);
+                row.put("_demandType",firestoreDocumentDemandType(document));
+                book.rows.put(row);
+            } catch (Exception ignored) {}
+        }
+        book.headers = new ArrayList<>(allHeaders);
+        return book;
+    }
+
+    private void addReportBook(LinkedHashMap<String, SearchHit> unique, Book book) {
+        if (book == null || book.rows == null) return;
+        JSONArray sourceRows = book.rows;
+        for (int i = 0; i < sourceRows.length(); i++) {
+            JSONObject record = sourceRows.optJSONObject(i);
+            if (record == null) continue;
+            String identity = recordIdentity(book, record);
+            String label = sourceLabel(book, record);
+            SearchHit existing = unique.get(identity);
+            if (existing == null) {
+                SearchHit hit = new SearchHit(record, book);
+                hit.sourceLabel = label;
+                unique.put(identity, hit);
+            } else if (!Arrays.asList(existing.sourceLabel.split(" · ")).contains(label)) {
+                existing.sourceLabel += " · " + label;
+            }
+        }
+    }
+
+    private String reportAmount(JSONObject record) {
+        String amount = recordField(record, "Paid Amount", "Amount Paid", "Amount Collected", "Payment Amount");
+        return amount.isEmpty() ? "నమోదు చేయలేదు" : amount;
+    }
+
+    private double unpaidAmount(JSONObject record) {
+        double arrears = parseMoneyValue(recordField(record, "Arrears"));
+        double currentDemand = parseMoneyValue(recordField(record, "Total", "Total Amount"));
+        return Math.max(0, arrears + currentDemand);
+    }
+
+    private View createReportLoadingPage(boolean paidReport, String demandType) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setGravity(Gravity.CENTER);
+        page.setBackgroundColor(Color.rgb(248,249,250));
+        applySafeWindowInsets(page,0,4,8);
+        TextView loading = label(demandType + " " + (paidReport ? "Paid" : "Unpaid") + " List సిద్ధం చేస్తున్నాం…",16,Color.rgb(45,70,55),true);
+        loading.setGravity(Gravity.CENTER);
+        page.addView(loading,new LinearLayout.LayoutParams(-1,-2));
+        TextView back = label("వెనక్కి",14,Color.rgb(24,105,76),true);
+        back.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams backParams = new LinearLayout.LayoutParams(dp(150),dp(48));
+        backParams.topMargin=dp(20); page.addView(back,backParams);
+        back.setOnClickListener(v -> returnToMainScreen());
+        return page;
+    }
+
+    private void showDemandReportScreen(boolean paidReport, String demandType, ArrayList<SearchHit> rows, double totalAmount, double recordedPaidTotal) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(Color.rgb(248,249,250));
+        applySafeWindowInsets(page,0,4,8);
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setPadding(dp(14),dp(12),dp(14),dp(12));
+        TextView back = label("‹",34,Color.rgb(35,45,42),true);
+        back.setGravity(Gravity.CENTER); back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
+        toolbar.addView(back,new LinearLayout.LayoutParams(dp(46),dp(46)));
+        TextView title = label(demandType + " " + (paidReport ? "Paid List" : "Unpaid List"),19,Color.rgb(25,75,52),true);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0,-2,1);
+        titleParams.leftMargin=dp(12); toolbar.addView(title,titleParams);
+        page.addView(toolbar);
+        back.setOnClickListener(v -> showDemandReport(paidReport));
+
+        LinearLayout summaryBox = new LinearLayout(this);
+        summaryBox.setOrientation(LinearLayout.VERTICAL);
+        summaryBox.setPadding(dp(18),dp(8),dp(18),dp(10));
+        String totalLabel = demandType + (paidReport ? " Paid List Demand Total (Arrears + Total): " : " Unpaid Total (Arrears + Total): ") + formatMoney(totalAmount);
+        TextView total = label(totalLabel,18,paidReport?Color.rgb(24,105,76):Color.rgb(160,45,45),true);
+        total.setPadding(dp(2),dp(2),dp(2),dp(8));
+        summaryBox.addView(total);
+        if (paidReport) {
+            TextView recordedTotal = label(demandType + " Recorded Paid Amount Total: " + formatMoney(recordedPaidTotal),14,Color.rgb(56,95,75),false);
+            recordedTotal.setPadding(dp(2),dp(0),dp(2),dp(8));
+            summaryBox.addView(recordedTotal);
+        }
+        TextView summary = label(demandType + " " + (paidReport ? "Paid List" : "Unpaid List") + " · " + rows.size() + " records", 15, Color.rgb(35, 80, 56), true);
+        summary.setPadding(dp(2), dp(3), dp(2), dp(7));
+        summaryBox.addView(summary);
+        page.addView(summaryBox);
+        if (rows.isEmpty()) {
+            TextView empty = label("No records found", 14, Color.GRAY, false);
+            empty.setGravity(Gravity.CENTER); empty.setPadding(dp(8), dp(24), dp(8), dp(24));
+            page.addView(empty,new LinearLayout.LayoutParams(-1,0,1));
+        } else {
+            ListView list = new ListView(this);
+            list.setDivider(null);
+            list.setDividerHeight(dp(8));
+            list.setPadding(dp(14),dp(6),dp(14),dp(12));
+            list.setClipToPadding(false);
+            list.setBackgroundColor(Color.TRANSPARENT);
+            list.setAdapter(new BaseAdapter() {
+                @Override public int getCount() { return rows.size(); }
+                @Override public Object getItem(int position) { return rows.get(position); }
+                @Override public long getItemId(int position) { return position; }
+                @Override public View getView(int position, View convertView, android.view.ViewGroup parent) {
+                    LinearLayout card;
+                    if (convertView instanceof LinearLayout) {
+                        card=(LinearLayout)convertView;
+                        card.removeAllViews();
+                    } else {
+                        card=new LinearLayout(MainActivity.this);
+                        card.setOrientation(LinearLayout.VERTICAL);
+                        card.setPadding(dp(14),dp(12),dp(14),dp(12));
+                        card.setBackground(shape(Color.WHITE,dp(12),Color.rgb(225,234,228)));
+                    }
+                    SearchHit hit=rows.get(position);
+                    JSONObject record=hit.record;
+                    String serial=recordField(record,"S.NO","S No","Serial No","SR No");
+                    if(serial.isEmpty()) serial=String.valueOf(position+1);
+                    String house=recordField(record,"House Number","House No","H.No","Door No");
+                    String owner=recordField(record,"Owner Name","Name");
+                    card.addView(label((position+1)+".  SR No: "+serial,14,Color.rgb(35,80,56),true));
+                    card.addView(label("ఇంటి నంబరు: "+(house.isEmpty()?"—":house),14,Color.rgb(35,45,40),false));
+                    card.addView(label("పేరు: "+(owner.isEmpty()?"—":owner),14,Color.rgb(35,45,40),false));
+                    if(paidReport) {
+                        card.addView(label("నమోదైన Paid Amount: "+reportAmount(record),14,Color.rgb(24,105,76),true));
+                        card.addView(label("Demand Total (Arrears + Total): "+formatMoney(unpaidAmount(record)),14,Color.rgb(56,95,75),false));
+                    }
+                    else card.addView(label("అన్పెయిడ్ అమౌంట్: "+formatMoney(unpaidAmount(record)),14,Color.rgb(160,45,45),true));
+                    card.addView(label("Source: "+hit.sourceLabel,12,Color.GRAY,false));
+                    return card;
+                }
+            });
+            page.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        }
+        TextView close = label("Close",16,Color.WHITE,true);
+        close.setGravity(Gravity.CENTER); close.setBackground(shape(Color.rgb(24,105,76),dp(14),0));
+        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(-1,dp(50));
+        closeParams.setMargins(dp(16),dp(6),dp(16),dp(12));
+        page.addView(close,closeParams);
+        close.setOnClickListener(v -> returnToMainScreen());
+        showFullScreenPage(page,null);
+    }
+
+    private void showEmptySearchMessage(String message) {
+        TextView empty=label(message,15,Color.GRAY,false);
+        empty.setGravity(Gravity.CENTER); empty.setPadding(dp(10),dp(45),dp(10),dp(45)); results.addView(empty);
+    }
+
+    private void renderSearchResults(ArrayList<SearchHit> found) {
+        if(found.isEmpty()){
+            showEmptySearchMessage("No matching records found"); return;
+        }
+        for(int i=0;i<found.size();i++){
+            final JSONObject r=found.get(i).record;
+            final Book book=found.get(i).book;
+            final int recordNumber=i+1;
+            LinearLayout card=new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL); card.setPadding(dp(15),dp(13),dp(15),dp(13));
+            card.setClickable(true); card.setFocusable(true);
+            LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2); cp.bottomMargin=dp(9); card.setLayoutParams(cp);
+            LinearLayout cardHeading=new LinearLayout(this); cardHeading.setOrientation(LinearLayout.HORIZONTAL);
+            cardHeading.setGravity(Gravity.CENTER_VERTICAL);
+            TextView recordTitle=label("Record "+recordNumber,16,Color.rgb(20,95,67),true);
+            cardHeading.addView(recordTitle,new LinearLayout.LayoutParams(0,-2,1));
+            ImageView tileEditIcon=createEditIcon();
+            cardHeading.addView(tileEditIcon,new LinearLayout.LayoutParams(dp(38),dp(38)));
+            card.addView(cardHeading);
+
+            // Display all column header names and their values for each matching record
+            LinearLayout fieldsContainer = new LinearLayout(this);
+            fieldsContainer.setOrientation(LinearLayout.VERTICAL);
+            fieldsContainer.setPadding(0, dp(6), 0, dp(6));
+
+            for (String header : headersForRecord(book,r)) {
+                String val = r.optString(header, "").trim();
+                LinearLayout rowLine = new LinearLayout(this);
+                rowLine.setOrientation(LinearLayout.HORIZONTAL);
+                rowLine.setPadding(0, dp(2), 0, dp(2));
+
+                String visibleHeader=displaySourceHeader(header);
+                TextView headerLabel = label(visibleHeader.isEmpty()?"":visibleHeader+":  ", 14, Color.rgb(70, 80, 75), true);
+                TextView valueLabel = label(val, 14, Color.rgb(30, 35, 32), false);
+
+                rowLine.addView(headerLabel);
+                rowLine.addView(valueLabel);
+                fieldsContainer.addView(rowLine);
+            }
+            card.addView(fieldsContainer);
+
+            TextView source=label(recordSourceText(book, r),11,Color.GRAY,false);
+            source.setPadding(0,dp(4),0,0);card.addView(source);
+            applyPaidTileColor(card,r);
+            tileEditIcon.setOnClickListener(v->showNameEditDialog(book,r,recordNumber));
+            card.setOnClickListener(v->showRecordDetails(book,r,recordNumber,card));
+            results.addView(card);
+        }
+    }
+
+    private List<String> headersForRecord(Book book,JSONObject record){
+        JSONArray ordered=record.optJSONArray("_headers");
+        if(ordered!=null){
+            ArrayList<String> result=new ArrayList<>();
+            for(int i=0;i<ordered.length();i++){
+                String header=ordered.optString(i,"");
+                if(!header.isEmpty() && !result.contains(header)) result.add(header);
+            }
+            for(String header:book.headers) if(record.has(header) && !result.contains(header)) result.add(header);
+            return result;
+        }
+        return book.headers;
+    }
+
+    private String displaySourceHeader(String header){
+        if(header==null || header.startsWith(BLANK_HEADER_PREFIX)) return "";
+        return header;
+    }
+
+    private EditText addEditNameField(LinearLayout parent,String title,String value){
+        TextView heading=label(title,14,Color.rgb(55,70,61),true);
+        heading.setPadding(0,dp(9),0,dp(2)); parent.addView(heading);
+        EditText input=new EditText(this); input.setSingleLine(true); input.setTextSize(16);
+        input.setTextColor(Color.rgb(34,48,41)); input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        input.setPadding(dp(14),dp(10),dp(14),dp(10)); input.setBackground(shape(Color.WHITE,dp(14),Color.rgb(218,229,221)));
+        input.setText(value); parent.addView(input,new LinearLayout.LayoutParams(-1,dp(52)));
+        return input;
+    }
+
+    private void showNameEditDialog(Book book,JSONObject record,int recordNumber){
+        LinearLayout content=new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20),dp(12),dp(20),dp(8));
+        EditText ownerInput=addEditNameField(content,"Owner Name",record.optString("Owner Name",""));
+        EditText fatherInput=addEditNameField(content,"Father/Husband name",record.optString("Father/Husband name",""));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Edit record names").setView(content)
+                .setNegativeButton("Cancel",null).setPositiveButton("Submit",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String ownerValue=ownerInput.getText().toString().trim();
+            String fatherValue=fatherInput.getText().toString().trim();
+            String oldOwner=record.optString("Owner Name","").trim();
+            String oldFather=record.optString("Father/Husband name","").trim();
+            String ownerUpdate=ownerValue.equals(oldOwner)?null:ownerValue;
+            String fatherUpdate=fatherValue.equals(oldFather)?null:fatherValue;
+            if(ownerUpdate==null && fatherUpdate==null){
+                Toast.makeText(this,"పేర్లలో మార్పు లేదు",Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (book.firestore) {
+                LinkedHashMap<String, String> changes = new LinkedHashMap<>();
+                if (ownerUpdate != null) changes.put("Owner Name", ownerUpdate);
+                if (fatherUpdate != null) changes.put("Father/Husband name", fatherUpdate);
+                saveFirestoreChanges(book, record, changes, "పేర్లు Firestore‌లో సేవ్ అయ్యాయి", () -> {
+                    dialog.dismiss(); runSearch();
+                });
+                return;
+            }
+            try{
+                writeRecordUpdates(book,record,null,null,null,null,null,false,ownerUpdate,fatherUpdate);
+                String saveMessage="యాప్‌లోని Excel కాపీలో పేర్లు సేవ్ అయ్యాయి";
+                if(book.sourceUri!=null && !book.sourceUri.isEmpty()){
+                    try{ writeBackToOriginal(book); saveMessage="పేర్లు Excel‌లో సేవ్ అయ్యాయి"; }
+                    catch(Exception sourceError){ saveMessage="యాప్‌లో పేర్లు నవీకరించబడ్డాయి; అసలు Excel ఫైల్‌ను నవీకరించలేకపోయాం"; }
+                }
+                int bookIndex=books.indexOf(book);
+                if(bookIndex>=0){
+                    Book refreshed=parseWorkbook(new File(getFilesDir(),book.file),book.name);
+                    refreshed.sourceUri=book.sourceUri; books.set(bookIndex,refreshed); saveBookList();
+                }
+                dialog.dismiss(); Toast.makeText(this,saveMessage,Toast.LENGTH_LONG).show(); runSearch();
+            }catch(Exception e){ Toast.makeText(this,"పేర్లను Excel‌లో సేవ్ చేయలేకపోయాం: "+e.getMessage(),Toast.LENGTH_LONG).show(); }
+        }));
+        dialog.show();
+    }
+
+    private boolean isPaidNo(JSONObject record){
+        String value=record.optString("Paid","").trim();
+        return "No".equalsIgnoreCase(value) || "N".equalsIgnoreCase(value)
+                || "Unpaid".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value) || "0".equals(value);
+    }
+    private boolean isPaidYes(JSONObject record){
+        String value=record.optString("Paid","").trim();
+        return "Paid".equalsIgnoreCase(value) || "Yes".equalsIgnoreCase(value)
+                || "S".equalsIgnoreCase(value) || "Y".equalsIgnoreCase(value)
+                || "true".equalsIgnoreCase(value) || "1".equals(value);
+    }
+    private void setTileTextColor(View view,int color){
+        if(view instanceof TextView){ ((TextView)view).setTextColor(color); return; }
+        if(view instanceof android.view.ViewGroup){
+            android.view.ViewGroup group=(android.view.ViewGroup)view;
+            for(int i=0;i<group.getChildCount();i++) setTileTextColor(group.getChildAt(i),color);
+        }
+    }
+    private void setPaidTileAppearance(View tile,boolean paid){
+        if(paid){
+            tile.setBackground(shape(Color.rgb(20,105,72),dp(14),Color.rgb(12,78,52)));
+            setTileTextColor(tile,Color.WHITE);
+        }else{
+            tile.setBackground(shape(Color.rgb(255,232,232),dp(14),Color.rgb(210,55,55)));
+            setTileTextColor(tile,Color.rgb(55,45,45));
+        }
+    }
+    private void applyPaidTileColor(View tile,JSONObject record){
+        if(isPaidNo(record)){
+            tile.setBackground(shape(Color.rgb(255,232,232),dp(14),Color.rgb(210,55,55)));
+            setTileTextColor(tile,Color.rgb(75,42,42));
+        }
+        else if(isPaidYes(record)){
+            tile.setBackground(shape(Color.rgb(20,105,72),dp(14),Color.rgb(12,78,52)));
+            setTileTextColor(tile,Color.WHITE);
+        }
+        else tile.setBackground(shape(Color.WHITE,dp(14),Color.rgb(232,235,233)));
+    }
+
+    private void saveFirestoreChanges(Book book, JSONObject record, Map<String, String> changes, String successMessage, Runnable onSaved) {
+        if (cloudDb == null || firebaseAuth == null || firebaseAuth.getCurrentUser() == null) {
+            Toast.makeText(this, "Firestore‌కు sign in చేయండి", Toast.LENGTH_LONG).show(); return;
+        }
+        String documentId = record.optString("_firestoreId", "");
+        if (documentId.isEmpty() || book.collectionPath == null) {
+            Toast.makeText(this, "Firestore రికార్డు ID దొరకలేదు", Toast.LENGTH_LONG).show(); return;
+        }
+        HashMap<String, Object> fields = new HashMap<>();
+        for (String header : book.headers) fields.put(header, record.optString(header, ""));
+        for (Map.Entry<String, String> change : changes.entrySet()) {
+            fields.put(change.getKey(), change.getValue());
+            if (!book.headers.contains(change.getKey())) book.headers.add(change.getKey());
+        }
+        DocumentReference recordRef = cloudDb.collection(book.collectionPath).document(documentId);
+        WriteBatch batch = cloudDb.batch();
+        HashMap<String, Object> update = new HashMap<>();
+        update.put("fields", fields);
+        update.put("searchSubstrings", buildFirestoreSearchSubstrings(fields));
+        update.put("houseNumberNormalized", normalizeHouseNumber(mapFieldValue(fields,"House Number","House No","H.No","Door No")));
+        update.put("ownerNameNormalized", normalizeIdentityPart(mapFieldValue(fields,"Owner Name","Name")));
+        update.put("updatedAt", FieldValue.serverTimestamp());
+        update.put("updatedBy", firebaseAuth.getCurrentUser().getEmail());
+        batch.update(recordRef, update);
+        JSONObject changedValues = new JSONObject();
+        for (Map.Entry<String, String> change : changes.entrySet()) {
+            try { changedValues.put(change.getKey(), change.getValue()); } catch (Exception ignored) {}
+        }
+        HashMap<String, Object> history = new HashMap<>();
+        history.put("updatedBy", firebaseAuth.getCurrentUser().getEmail());
+        history.put("changedValues", changedValues.toString());
+        history.put("timestamp", FieldValue.serverTimestamp());
+        batch.set(recordRef.collection("history").document(), history);
+        batch.commit().addOnSuccessListener(ignored -> {
+            for (Map.Entry<String, String> change : changes.entrySet()) {
+                try { record.put(change.getKey(), change.getValue()); } catch (Exception ignoredPut) {}
+            }
+            Toast.makeText(this, successMessage, Toast.LENGTH_LONG).show();
+            if (onSaved != null) onSaved.run();
+        }).addOnFailureListener(error -> Toast.makeText(this,
+                "Firestore‌లో సేవ్ కాలేదు: " + error.getLocalizedMessage(), Toast.LENGTH_LONG).show());
+    }
+
+    private boolean sameHouseholdRecord(JSONObject left,JSONObject right){
+        String leftHouse=recordField(left,"House Number","House No","H.No","Door No");
+        String rightHouse=recordField(right,"House Number","House No","H.No","Door No");
+        if(leftHouse.isEmpty() || rightHouse.isEmpty()
+                || !normalizeHouseNumber(leftHouse).equals(normalizeHouseNumber(rightHouse))) return false;
+        String leftOwner=recordField(left,"Owner Name","Name");
+        String rightOwner=recordField(right,"Owner Name","Name");
+        return leftOwner.isEmpty() || rightOwner.isEmpty()
+                || normalizeIdentityPart(leftOwner).equals(normalizeIdentityPart(rightOwner));
+    }
+
+    private JSONObject firestoreFieldsAsJson(DocumentSnapshot document){
+        JSONObject row=new JSONObject();
+        Object raw=document.get("fields");
+        if(raw instanceof Map){
+            for(Map.Entry<?,?> entry:((Map<?,?>)raw).entrySet()){
+                try{row.put(String.valueOf(entry.getKey()),entry.getValue()==null?"":String.valueOf(entry.getValue()));}
+                catch(Exception ignored){}
+            }
+        }
+        return row;
+    }
+
+    private void synchronizePaymentAcrossSources(Book sourceBook,JSONObject sourceRecord,Map<String,String> changes,TextView submitButton){
+        String house=recordField(sourceRecord,"House Number","House No","H.No","Door No");
+        String owner=recordField(sourceRecord,"Owner Name","Name");
+        if(house.isEmpty()){
+            submitButton.setEnabled(true);
+            Toast.makeText(this,"House Number లేకపోవడంతో ఇతర sources‌తో సరిపోల్చలేకపోయాం",Toast.LENGTH_LONG).show();
+            return;
+        }
+        if(cloudDb==null || firebaseAuth==null){
+            submitButton.setEnabled(true);
+            showFirebaseSetupMessage();
+            return;
+        }
+        if(firebaseAuth.getCurrentUser()==null){
+            submitButton.setEnabled(true);
+            Toast.makeText(this,"అన్ని sources‌లో Paid status sync చేయడానికి Firebase sign in చేయండి",Toast.LENGTH_LONG).show();
+            showCloudLoginDialog();
+            return;
+        }
+        status.setVisibility(View.VISIBLE);
+        status.setText("House Number "+house+"కు సంబంధించిన sources sync అవుతున్నాయి...");
+        String collectionPath=firestoreRecordsPath();
+        cloudDb.collection(collectionPath)
+                .whereEqualTo("houseNumberNormalized",normalizeHouseNumber(house))
+                .get(com.google.firebase.firestore.Source.SERVER).addOnSuccessListener(snapshot->{
+            ArrayList<DocumentSnapshot> matches=new ArrayList<>();
+            String sourceDocumentId=sourceRecord.optString("_firestoreId","");
+            boolean currentCloudRecordFound=false;
+            for(DocumentSnapshot document:snapshot.getDocuments()){
+                JSONObject candidate=firestoreFieldsAsJson(document);
+                if(!sameHouseholdRecord(sourceRecord,candidate)) continue;
+                matches.add(document);
+                if(document.getId().equals(sourceDocumentId)) currentCloudRecordFound=true;
+            }
+            if(sourceBook.firestore && !currentCloudRecordFound){
+                submitButton.setEnabled(true);
+                Toast.makeText(this,"ఎంచుకున్న Firestore రికార్డు cloud‌లో దొరకలేదు. Refresh చేసి మళ్లీ ప్రయత్నించండి.",Toast.LENGTH_LONG).show();
+                return;
+            }
+            commitFirestorePaymentChunk(collectionPath,matches,changes,0,0,(updated,error)->{
+                if(error!=null){
+                    submitButton.setEnabled(true);
+                    Toast.makeText(this,"Firestore sync ఆగింది (నవీకరించిన cloud records: "+updated+"): "+error,Toast.LENGTH_LONG).show();
+                    return;
+                }
+                StringBuilder localIssues=new StringBuilder();
+                int excelUpdated=updateMatchingExcelBooks(sourceRecord,changes,localIssues);
+                returnToMainScreen();
+                String message="Paid వివరాలు sync అయ్యాయి · Excel rows: "+excelUpdated+" · Firestore records: "+updated;
+                if(localIssues.length()>0) message+=" · Excel issue: "+localIssues;
+                Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+                runSearch();
+            });
+        }).addOnFailureListener(error->{
+            submitButton.setEnabled(true);
+            Toast.makeText(this,"ఇతర Firestore records‌ను చదవలేకపోయాం; ఏ source‌నూ మార్చలేదు: "+error.getLocalizedMessage(),Toast.LENGTH_LONG).show();
+        });
+    }
+
+    private void commitFirestorePaymentChunk(String collectionPath,ArrayList<DocumentSnapshot> matches,
+                                              Map<String,String> changes,int start,int updated,
+                                              PaymentSyncCompletion completion){
+        if(start>=matches.size()){
+            completion.onComplete(updated,null);
+            return;
+        }
+        int end=Math.min(matches.size(),start+CLOUD_PAYMENT_SYNC_BATCH_SIZE);
+        WriteBatch batch=cloudDb.batch();
+        String email=firebaseAuth.getCurrentUser().getEmail();
+        for(int i=start;i<end;i++){
+            DocumentSnapshot document=matches.get(i);
+            HashMap<String,Object> fields=new HashMap<>();
+            Object rawFields=document.get("fields");
+            if(rawFields instanceof Map){
+                for(Map.Entry<?,?> entry:((Map<?,?>)rawFields).entrySet()) fields.put(String.valueOf(entry.getKey()),entry.getValue());
+            }
+            fields.putAll(changes);
+            ArrayList<String> headers=new ArrayList<>();
+            Object rawHeaders=document.get("headers");
+            if(rawHeaders instanceof List) for(Object value:(List<?>)rawHeaders){
+                String header=String.valueOf(value); if(!headers.contains(header)) headers.add(header);
+            }
+            for(String header:changes.keySet()) if(!headers.contains(header)) headers.add(header);
+            HashMap<String,Object> update=new HashMap<>();
+            update.put("fields",fields); update.put("headers",headers);
+            update.put("searchSubstrings",buildFirestoreSearchSubstrings(fields));
+            update.put("houseNumberNormalized",normalizeHouseNumber(mapFieldValue(fields,"House Number","House No","H.No","Door No")));
+            update.put("ownerNameNormalized",normalizeIdentityPart(mapFieldValue(fields,"Owner Name","Name")));
+            update.put("updatedAt",FieldValue.serverTimestamp()); update.put("updatedBy",email);
+            batch.update(document.getReference(),update);
+
+            JSONObject changedValues=new JSONObject();
+            for(Map.Entry<String,String> change:changes.entrySet()){
+                try{changedValues.put(change.getKey(),change.getValue());}catch(Exception ignored){}
+            }
+            HashMap<String,Object> history=new HashMap<>();
+            history.put("updatedBy",email); history.put("changedValues",changedValues.toString());
+            history.put("timestamp",FieldValue.serverTimestamp());
+            batch.set(cloudDb.collection(collectionPath).document(document.getId()).collection("history").document(),history);
+        }
+        batch.commit().addOnSuccessListener(ignored->commitFirestorePaymentChunk(collectionPath,matches,changes,end,updated+(end-start),completion))
+                .addOnFailureListener(error->completion.onComplete(updated,error.getLocalizedMessage()));
+    }
+
+    private int updateMatchingExcelBooks(JSONObject sourceRecord,Map<String,String> changes,StringBuilder issues){
+        int updated=0;
+        String arrears=changes.get("Arrears"), receipt=changes.get("Receipt Book No"), paid=changes.get("Paid");
+        String paidAmount=changes.get("Paid Amount"), mobile=changes.get("Mobile Number");
+        boolean clearMobile=changes.containsKey("Mobile Number") && (mobile==null || mobile.isEmpty());
+        for(Book book:new ArrayList<>(books)){
+            ArrayList<JSONObject> matchedRows=new ArrayList<>();
+            for(int i=0;i<book.rows.length();i++){
+                JSONObject candidate=book.rows.optJSONObject(i);
+                if(candidate!=null && sameHouseholdRecord(sourceRecord,candidate)) matchedRows.add(candidate);
+            }
+            if(matchedRows.isEmpty()) continue;
+            boolean changedWorkbook=false;
+            for(JSONObject candidate:matchedRows){
+                try{
+                    writeRecordUpdates(book,candidate,arrears,receipt,paid,paidAmount,mobile,clearMobile,null,null);
+                    changedWorkbook=true; updated++;
+                }catch(Exception error){
+                    if(issues.length()>0) issues.append(", ");
+                    issues.append(book.name).append(": ").append(error.getLocalizedMessage());
+                }
+            }
+            if(!changedWorkbook) continue;
+            try{
+                Book refreshed=parseWorkbook(new File(getFilesDir(),book.file),book.name);
+                refreshed.sourceUri=book.sourceUri;
+                int index=books.indexOf(book);
+                if(index>=0) books.set(index,refreshed);
+                if(book.sourceUri!=null && !book.sourceUri.isEmpty()) writeBackToOriginal(refreshed);
+            }catch(Exception error){
+                if(issues.length()>0) issues.append(", ");
+                issues.append(book.name).append(" source file: ").append(error.getLocalizedMessage());
+            }
+        }
+        saveBookList();
+        return updated;
+    }
+
+    private void showRecordDetails(Book book, JSONObject record, int recordNumber, View resultCard) {
+        LinearLayout page=new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(Color.rgb(248,249,250));
+        applySafeWindowInsets(page,0,4,8);
+        LinearLayout pageToolbar=new LinearLayout(this);
+        pageToolbar.setGravity(Gravity.CENTER_VERTICAL);
+        pageToolbar.setPadding(dp(14),dp(12),dp(14),dp(12));
+        TextView pageBack=label("‹",34,Color.rgb(35,45,42),true);
+        pageBack.setGravity(Gravity.CENTER);
+        pageBack.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
+        pageToolbar.addView(pageBack,new LinearLayout.LayoutParams(dp(46),dp(46)));
+        TextView pageTitle=label("రికార్డు వివరాలు",19,Color.rgb(25,75,52),true);
+        LinearLayout.LayoutParams pageTitleParams=new LinearLayout.LayoutParams(0,-2,1);
+        pageTitleParams.leftMargin=dp(12); pageToolbar.addView(pageTitle,pageTitleParams);
+        page.addView(pageToolbar);
+        LinearLayout content=new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL); content.setPadding(dp(18),dp(12),dp(18),dp(12));
+        LinearLayout popupHeading=new LinearLayout(this); popupHeading.setOrientation(LinearLayout.HORIZONTAL);
+        popupHeading.setGravity(Gravity.CENTER_VERTICAL);
+        TextView popupTitle=label("Record "+recordNumber,19,Color.rgb(20,95,67),true);
+        popupHeading.addView(popupTitle,new LinearLayout.LayoutParams(0,-2,1));
+        ImageView popupEditIcon=createEditIcon();
+        popupHeading.addView(popupEditIcon,new LinearLayout.LayoutParams(dp(40),dp(40)));
+        content.addView(popupHeading);
+        String sourceText = recordSourceText(book, record);
+        TextView source=label(sourceText,12,Color.GRAY,false);
+        source.setPadding(0,dp(5),0,dp(12)); content.addView(source);
+        LinearLayout rows=new LinearLayout(this); rows.setOrientation(LinearLayout.VERTICAL);
+        for(String header:headersForRecord(book,record)){
+            String value=record.optString(header,"").trim();
+            LinearLayout line=new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL); line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setPadding(0,dp(10),0,dp(10));
+            TextView heading=label(displaySourceHeader(header),13,Color.rgb(75,85,80),true);
+            TextView data=label(value,14,Color.rgb(30,35,32),false);
+            heading.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+            data.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+            line.addView(heading); line.addView(data); rows.addView(line);
+            View divider=new View(this); divider.setBackgroundColor(Color.rgb(232,235,233));
+            rows.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
+        }
+        content.addView(rows,new LinearLayout.LayoutParams(-1,-2));
+
+        TextView arrearsPrompt=label("Arrears ఉన్నాయా?",15,Color.rgb(35,45,42),true);
+        arrearsPrompt.setPadding(0,dp(12),0,dp(4)); content.addView(arrearsPrompt);
+        RadioGroup arrearsChoice=new RadioGroup(this);
+        arrearsChoice.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton yes=new RadioButton(this); yes.setId(View.generateViewId()); yes.setText("Yes");
+        RadioButton no=new RadioButton(this); no.setId(View.generateViewId()); no.setText("No");
+        arrearsChoice.addView(yes); arrearsChoice.addView(no); content.addView(arrearsChoice);
+
+        LinearLayout amountRow=new LinearLayout(this); amountRow.setOrientation(LinearLayout.HORIZONTAL);
+        amountRow.setGravity(Gravity.CENTER_VERTICAL); amountRow.setVisibility(View.GONE);
+        TextView amountLabel=label("Arrears amount",14,Color.rgb(70,80,75),true);
+        amountRow.addView(amountLabel,new LinearLayout.LayoutParams(dp(125),-2));
+        EditText amountInput=new EditText(this); amountInput.setSingleLine(true);
+        amountInput.setHint("Enter amount");
+        amountInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL | android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);
+        amountRow.addView(amountInput,new LinearLayout.LayoutParams(0,dp(52),1));
+        content.addView(amountRow);
+
+        LinearLayout paidLine=new LinearLayout(this); paidLine.setOrientation(LinearLayout.HORIZONTAL);
+        paidLine.setGravity(Gravity.CENTER_VERTICAL); paidLine.setPadding(0,dp(8),0,0);
+        paidLine.addView(label("Paid",15,Color.rgb(35,45,42),true));
+        RadioGroup paidChoice=new RadioGroup(this); paidChoice.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton paidYes=new RadioButton(this); paidYes.setId(View.generateViewId()); paidYes.setText("Yes");
+        RadioButton paidNo=new RadioButton(this); paidNo.setId(View.generateViewId()); paidNo.setText("No");
+        paidChoice.addView(paidYes); paidChoice.addView(paidNo);
+        LinearLayout.LayoutParams paidChoiceParams=new LinearLayout.LayoutParams(-2,-2); paidChoiceParams.leftMargin=dp(12);
+        paidLine.addView(paidChoice,paidChoiceParams); content.addView(paidLine);
+        if (isPaidYes(record)) paidYes.setChecked(true);
+        else if (isPaidNo(record)) paidNo.setChecked(true);
+
+        LinearLayout receiptRow=new LinearLayout(this); receiptRow.setOrientation(LinearLayout.HORIZONTAL);
+        receiptRow.setGravity(Gravity.CENTER_VERTICAL); receiptRow.setVisibility(View.GONE);
+        TextView receiptLabel=label("Receipt Book No",14,Color.rgb(70,80,75),true);
+        receiptRow.addView(receiptLabel,new LinearLayout.LayoutParams(dp(125),-2));
+        EditText receiptInput=new EditText(this); receiptInput.setSingleLine(true);
+        receiptInput.setHint("Enter receipt number");
+        receiptInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        String savedReceipt=record.optString("Receipt Book No","");
+        if(savedReceipt.isEmpty()) savedReceipt=record.optString("Receipt No","");
+        receiptInput.setText(savedReceipt);
+        receiptRow.addView(receiptInput,new LinearLayout.LayoutParams(0,dp(52),1));
+        content.addView(receiptRow);
+
+        LinearLayout paidAmountRow=new LinearLayout(this); paidAmountRow.setOrientation(LinearLayout.HORIZONTAL);
+        paidAmountRow.setGravity(Gravity.CENTER_VERTICAL); paidAmountRow.setVisibility(View.GONE);
+        TextView paidAmountLabel=label("Paid Amount",14,Color.rgb(70,80,75),true);
+        paidAmountRow.addView(paidAmountLabel,new LinearLayout.LayoutParams(dp(125),-2));
+        EditText paidAmountInput=new EditText(this); paidAmountInput.setSingleLine(true);
+        paidAmountInput.setHint("Enter amount paid");
+        paidAmountInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        paidAmountInput.setText(recordField(record,"Paid Amount","Amount Paid","Amount Collected","Payment Amount"));
+        paidAmountRow.addView(paidAmountInput,new LinearLayout.LayoutParams(0,dp(52),1));
+        content.addView(paidAmountRow);
+
+        TextView mobilePrompt=label("Mobile Number ఉందా?",15,Color.rgb(35,45,42),true);
+        mobilePrompt.setPadding(0,dp(12),0,dp(4)); content.addView(mobilePrompt);
+        RadioGroup mobileChoice=new RadioGroup(this); mobileChoice.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton mobileYes=new RadioButton(this); mobileYes.setId(View.generateViewId()); mobileYes.setText("Yes");
+        RadioButton mobileNo=new RadioButton(this); mobileNo.setId(View.generateViewId()); mobileNo.setText("No");
+        mobileChoice.addView(mobileYes); mobileChoice.addView(mobileNo); content.addView(mobileChoice);
+
+        LinearLayout mobileRow=new LinearLayout(this); mobileRow.setOrientation(LinearLayout.HORIZONTAL);
+        mobileRow.setGravity(Gravity.CENTER_VERTICAL); mobileRow.setVisibility(View.GONE);
+        TextView mobileLabel=label("Mobile Number",14,Color.rgb(70,80,75),true);
+        mobileRow.addView(mobileLabel,new LinearLayout.LayoutParams(dp(125),-2));
+        EditText mobileInput=new EditText(this); mobileInput.setSingleLine(true);
+        mobileInput.setHint("Enter mobile number");
+        mobileInput.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
+        String savedMobile=record.optString("Mobile Number","").trim();
+        if(!savedMobile.isEmpty()){ mobileInput.setText(savedMobile); mobileYes.setChecked(true); mobileRow.setVisibility(View.VISIBLE); }
+        mobileRow.addView(mobileInput,new LinearLayout.LayoutParams(0,dp(52),1));
+        content.addView(mobileRow);
+        mobileYes.setOnClickListener(v->mobileRow.setVisibility(View.VISIBLE));
+        mobileNo.setOnClickListener(v->mobileRow.setVisibility(View.GONE));
+
+        View amountDivider=new View(this); amountDivider.setBackgroundColor(Color.rgb(226,234,228));
+        LinearLayout.LayoutParams amountDividerParams=new LinearLayout.LayoutParams(-1,dp(1));
+        amountDividerParams.topMargin=dp(10); amountDividerParams.bottomMargin=dp(8); content.addView(amountDivider,amountDividerParams);
+        TextView amountBreakdown=label("",14,Color.rgb(70,80,75),false);
+        amountBreakdown.setPadding(0,dp(3),0,dp(3)); content.addView(amountBreakdown);
+        TextView totalAmount=label("",16,Color.rgb(24,92,65),true);
+        totalAmount.setPadding(0,dp(2),0,dp(8)); content.addView(totalAmount);
+        final double savedArrearsAmount=parseMoneyValue(record.optString("Arrears",""));
+        final double recordTotalAmount=parseMoneyValue(record.optString("Total",""));
+        Runnable updateTotalAmount=()->{
+            double arrearsAmount=savedArrearsAmount;
+            int arrearsSelected=arrearsChoice.getCheckedRadioButtonId();
+            if(arrearsSelected==no.getId()) arrearsAmount=0;
+            else if(arrearsSelected==yes.getId()) arrearsAmount=parseMoneyValue(amountInput.getText().toString());
+            amountBreakdown.setText("Arrears: "+formatMoney(arrearsAmount)+"  +  Total: "+formatMoney(recordTotalAmount));
+            totalAmount.setText("Total Amount (Arrears + Total) = "+formatMoney(arrearsAmount+recordTotalAmount));
+        };
+        updateTotalAmount.run();
+        yes.setOnClickListener(v->{ amountRow.setVisibility(View.VISIBLE); updateTotalAmount.run(); });
+        no.setOnClickListener(v->{ amountRow.setVisibility(View.GONE); updateTotalAmount.run(); });
+        amountInput.addTextChangedListener(new android.text.TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count){ updateTotalAmount.run(); }
+            @Override public void afterTextChanged(android.text.Editable s){}
+        });
+
+        paidYes.setOnClickListener(v -> {
+            receiptRow.setVisibility(View.VISIBLE);
+            paidAmountRow.setVisibility(View.VISIBLE);
+            setPaidTileAppearance(resultCard,true);
+        });
+        paidNo.setOnClickListener(v -> {
+            receiptRow.setVisibility(View.GONE);
+            paidAmountRow.setVisibility(View.GONE);
+            setPaidTileAppearance(resultCard,false);
+        });
+        if (isPaidYes(record)) { receiptRow.setVisibility(View.VISIBLE); paidAmountRow.setVisibility(View.VISIBLE); }
+
+        ScrollView dialogContentScroll=new ScrollView(this); dialogContentScroll.setFillViewport(false);
+        dialogContentScroll.addView(content);
+        pageBack.setOnClickListener(v -> returnToMainScreen());
+        popupEditIcon.setOnClickListener(v->{returnToMainScreen(); showNameEditDialog(book,record,recordNumber);});
+        LinearLayout actionRow=new LinearLayout(this);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setPadding(dp(16),dp(6),dp(16),dp(12));
+        TextView closeButton=label("Close",15,Color.rgb(45,65,54),true);
+        closeButton.setGravity(Gravity.CENTER);
+        closeButton.setBackground(shape(Color.WHITE,dp(14),Color.rgb(214,225,218)));
+        TextView submitButton=label("Submit",15,Color.WHITE,true);
+        submitButton.setGravity(Gravity.CENTER);
+        submitButton.setBackground(shape(Color.rgb(24,105,76),dp(14),0));
+        LinearLayout.LayoutParams closeParams=new LinearLayout.LayoutParams(0,dp(50),1);
+        closeParams.rightMargin=dp(8); actionRow.addView(closeButton,closeParams);
+        LinearLayout.LayoutParams submitParams=new LinearLayout.LayoutParams(0,dp(50),1);
+        submitParams.leftMargin=dp(8); actionRow.addView(submitButton,submitParams);
+        closeButton.setOnClickListener(v -> returnToMainScreen());
+        page.addView(dialogContentScroll,new LinearLayout.LayoutParams(-1,0,1));
+        page.addView(actionRow,new LinearLayout.LayoutParams(-1,-2));
+        submitButton.setOnClickListener(v -> {
+            int selected=arrearsChoice.getCheckedRadioButtonId();
+            int paidSelected=paidChoice.getCheckedRadioButtonId();
+            int mobileSelected=mobileChoice.getCheckedRadioButtonId();
+            if(selected==-1 && paidSelected==-1 && mobileSelected==-1){
+                Toast.makeText(this,"Arrears, Paid లేదా Mobile Number వివరాల్లో మార్పు ఎంచుకోండి",Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String amount=null;
+            if(selected==no.getId()) amount="0";
+            if(selected==yes.getId()){
+                amount=amountInput.getText().toString().trim();
+                if(amount.isEmpty()){
+                    amountInput.setError("మొత్తం నమోదు చేయండి");
+                    return;
+                }
+                try { Double.parseDouble(amount); }
+                catch(NumberFormatException e){ amountInput.setError("సరైన మొత్తాన్ని నమోదు చేయండి"); return; }
+            }
+            String receiptNumber=null, paidValue=null, paidAmount=null;
+            if(paidSelected==paidNo.getId()) paidValue="No";
+            if(paidSelected==paidYes.getId()){
+                receiptNumber=receiptInput.getText().toString().trim();
+                if(receiptNumber.isEmpty() && !isPaidYes(record)){
+                    receiptInput.setError("Receipt Book Number నమోదు చేయండి");
+                    return;
+                }
+                if(receiptNumber.isEmpty()) receiptNumber=null;
+                paidAmount=paidAmountInput.getText().toString().trim();
+                if(paidAmount.isEmpty() && !isPaidYes(record)){
+                    paidAmountInput.setError("చెల్లించిన మొత్తాన్ని నమోదు చేయండి");
+                    return;
+                }
+                if(paidAmount.isEmpty()) paidAmount=null;
+                if(paidAmount!=null){
+                    try { Double.parseDouble(paidAmount); }
+                    catch(NumberFormatException e){ paidAmountInput.setError("సరైన మొత్తాన్ని నమోదు చేయండి"); return; }
+                }
+                paidValue="Paid";
+            }
+            String mobileNumber=null;
+            boolean clearMobile=mobileSelected==mobileNo.getId();
+            if(mobileSelected==mobileYes.getId()){
+                mobileNumber=mobileInput.getText().toString().trim();
+                if(mobileNumber.isEmpty()){
+                    mobileInput.setError("Mobile Number నమోదు చేయండి");
+                    return;
+                }
+                String digits=mobileNumber.replaceAll("[^0-9]","");
+                if(digits.length()<10 || digits.length()>15){
+                    mobileInput.setError("సరైన Mobile Number నమోదు చేయండి");
+                    return;
+                }
+            }
+            LinkedHashMap<String, String> changes = new LinkedHashMap<>();
+            if (amount != null) changes.put("Arrears", amount);
+            if (paidValue != null) changes.put("Paid", paidValue);
+            if (receiptNumber != null) changes.put("Receipt Book No", receiptNumber);
+            if (paidAmount != null) changes.put("Paid Amount", paidAmount);
+            if (mobileNumber != null) changes.put("Mobile Number", mobileNumber);
+            else if (clearMobile && !record.optString("Mobile Number", "").trim().isEmpty()) changes.put("Mobile Number", "");
+            if(paidValue!=null){
+                submitButton.setEnabled(false);
+                synchronizePaymentAcrossSources(book,record,changes,submitButton);
+                return;
+            }
+            if (book.firestore) {
+                if (changes.isEmpty()) {
+                    Toast.makeText(this, "మార్పులు లేవు", Toast.LENGTH_SHORT).show(); return;
+                }
+                saveFirestoreChanges(book, record, changes, "వివరాలు Firestore‌లో సేవ్ అయ్యాయి", () -> {
+                    returnToMainScreen(); runSearch();
+                });
+                return;
+            }
+            try {
+                writeRecordUpdates(book,record,amount,receiptNumber,paidValue,paidAmount,mobileNumber,clearMobile,null,null);
+                String saveMessage="యాప్‌లోని Excel కాపీలో వివరాలు సేవ్ అయ్యాయి";
+                if(book.sourceUri!=null && !book.sourceUri.isEmpty()){
+                    try { writeBackToOriginal(book); saveMessage="వివరాలు Excel‌లో సేవ్ అయ్యాయి"; }
+                    catch(Exception sourceError){ saveMessage="యాప్‌లో Excel నవీకరించబడింది; అసలు ఫైల్‌ను నవీకరించలేకపోయాం"; }
+                }
+                int bookIndex=books.indexOf(book);
+                if(bookIndex>=0){
+                    Book refreshed=parseWorkbook(new File(getFilesDir(),book.file),book.name);
+                    refreshed.sourceUri=book.sourceUri;
+                    books.set(bookIndex,refreshed);
+                    saveBookList();
+                }
+                returnToMainScreen();
+                Toast.makeText(this,saveMessage,Toast.LENGTH_LONG).show();
+                runSearch();
+            } catch(Exception e){
+                Toast.makeText(this,"Excel‌లో సేవ్ చేయలేకపోయాం: "+e.getMessage(),Toast.LENGTH_LONG).show();
+            }
+        });
+        showFullScreenPage(page,()->applyPaidTileColor(resultCard,record));
+    }
+
+    private double parseMoneyValue(String value){
+        if(value==null) return 0;
+        String cleaned=value.replaceAll("[^0-9,.-]","").replace(",","").trim();
+        if(cleaned.isEmpty() || cleaned.equals("-") || cleaned.equals(".")) return 0;
+        try{ return Double.parseDouble(cleaned); }catch(NumberFormatException e){ return 0; }
+    }
+
+    private String formatMoney(double amount){
+        java.text.NumberFormat formatter=java.text.NumberFormat.getNumberInstance(new Locale("en","IN"));
+        formatter.setMaximumFractionDigits(2); formatter.setMinimumFractionDigits(0);
+        return "₹ "+formatter.format(amount);
+    }
+
+    private void writeRecordUpdates(Book book, JSONObject record, String amount, String receiptNumber, String paidValue, String paidAmount,
+                                    String mobileNumber, boolean clearMobile, String ownerName, String fatherHusbandName) throws Exception {
+        File file=new File(getFilesDir(),book.file);
+        // Re-read the workbook at submit time so a column added earlier (or edited externally)
+        // is reused instead of creating another Mobile Number column from stale search metadata.
+        Book latest=parseWorkbook(file,book.name);
+        int expectedRow=record.optInt("_row",-1), expectedSheet=record.optInt("_sheet",-1);
+        for(int i=0;i<latest.rows.length();i++){
+            JSONObject candidate=latest.rows.optJSONObject(i);
+            if(candidate!=null && candidate.optInt("_row",-2)==expectedRow
+                    && candidate.optInt("_sheet",-2)==expectedSheet){ record=candidate; break; }
+        }
+        int row=record.optInt("_row",-1), worksheetIndex=record.optInt("_sheet",-1);
+        if(row<1 || worksheetIndex<0) throw new IOException("Excel row information is missing");
+        LinkedHashMap<String,String> updates=new LinkedHashMap<>();
+        HashMap<String,Boolean> numericCells=new HashMap<>();
+        if(amount!=null){ String ref=columnName(record.optInt("_arrearsCol",5))+row; updates.put(ref,amount); numericCells.put(ref,true); }
+        if(ownerName!=null) updates.put(columnName(record.optInt("_ownerNameCol",3))+row,ownerName);
+        if(fatherHusbandName!=null) updates.put(columnName(record.optInt("_fatherNameCol",4))+row,fatherHusbandName);
+        if(paidValue!=null){
+            int receiptCol=record.optInt("_receiptCol",-1), paidCol=record.optInt("_paidCol",-1);
+            int headerRow=record.optInt("_headerRow",0);
+            if(receiptCol<0 || paidCol<0 || headerRow<1) throw new IOException("Receipt/Paid column headers could not be found");
+            int receiptHeaderRow=record.optInt("_receiptHeaderRow",headerRow);
+            int paidHeaderRow=record.optInt("_paidHeaderRow",headerRow);
+            if(record.optBoolean("_receiptHeaderMissing")) updates.put(columnName(receiptCol)+(headerRow),"Receipt Book No");
+            else if(receiptHeaderRow>0) updates.put(columnName(receiptCol)+receiptHeaderRow,"Receipt Book No");
+            if(record.optBoolean("_paidHeaderMissing")) updates.put(columnName(paidCol)+(headerRow),"Paid");
+            else if(paidHeaderRow>0) updates.put(columnName(paidCol)+paidHeaderRow,"Paid");
+            if(receiptNumber!=null) updates.put(columnName(receiptCol)+row,receiptNumber);
+            updates.put(columnName(paidCol)+row,paidValue);
+        }
+        int paidAmountCol=record.optInt("_paidAmountCol",-1);
+        int headerRowForPaidAmount=record.optInt("_headerRow",0);
+        boolean insertPaidAmountColumn=paidAmount!=null && record.optBoolean("_paidAmountHeaderMissing");
+        if(paidAmount!=null){
+            if(paidAmountCol<0 || headerRowForPaidAmount<1) throw new IOException("Paid Amount column could not be prepared");
+            if(insertPaidAmountColumn) updates.put(columnName(paidAmountCol)+headerRowForPaidAmount,"Paid Amount");
+            updates.put(columnName(paidAmountCol)+row,paidAmount);
+            numericCells.put(columnName(paidAmountCol)+row,true);
+        }
+        int mobileCol=record.optInt("_mobileCol",-1);
+        int headerRow=record.optInt("_headerRow",0);
+        boolean insertMobileColumn=mobileNumber!=null && mobileCol<0;
+        int mobileInsertCol=record.optInt("_mobileInsertCol",5);
+        if(insertMobileColumn){
+            if(headerRow<1) throw new IOException("Excel header row could not be found for Mobile Number");
+            LinkedHashMap<String,String> shiftedUpdates=new LinkedHashMap<>();
+            for(Map.Entry<String,String> update:updates.entrySet())
+                shiftedUpdates.put(shiftCellAddress(update.getKey(),mobileInsertCol),update.getValue());
+            updates=shiftedUpdates;
+            HashMap<String,Boolean> shiftedNumericCells=new HashMap<>();
+            for(Map.Entry<String,Boolean> numeric:numericCells.entrySet())
+                shiftedNumericCells.put(shiftCellAddress(numeric.getKey(),mobileInsertCol),numeric.getValue());
+            numericCells=shiftedNumericCells;
+            mobileCol=mobileInsertCol;
+            updates.put(columnName(mobileCol)+headerRow,"Mobile Number");
+            updates.put(columnName(mobileCol)+row,mobileNumber);
+        }else if(mobileNumber!=null){
+            updates.put(columnName(mobileCol)+row,mobileNumber);
+        }else if(clearMobile && mobileCol>=0){
+            updates.put(columnName(mobileCol)+row,"");
+        }
+        if(updates.isEmpty()) return;
+        ArrayList<String> sheetNames=new ArrayList<>();
+        try(ZipFile zip=new ZipFile(file)){
+            Enumeration<? extends ZipEntry> items=zip.entries();
+            while(items.hasMoreElements()){
+                String name=items.nextElement().getName();
+                if(name.toLowerCase(Locale.ROOT).matches(".*xl/worksheets/sheet[0-9]+\\.xml")) sheetNames.add(name);
+            }
+        }
+        Collections.sort(sheetNames,(a,b)->Integer.compare(sheetNumber(a),sheetNumber(b)));
+        if(worksheetIndex>=sheetNames.size()) throw new IOException("Excel worksheet was not found");
+        String targetSheet=sheetNames.get(worksheetIndex);
+        File temp=new File(file.getParentFile(),file.getName()+".tmp");
+        if(temp.exists() && !temp.delete()) throw new IOException("Cannot prepare temporary workbook");
+        boolean changed=false;
+        try(ZipInputStream zin=new ZipInputStream(new BufferedInputStream(new FileInputStream(file)));
+            ZipOutputStream zout=new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(temp)))){
+            ZipEntry entry;
+            byte[] buffer=new byte[8192];
+            while((entry=zin.getNextEntry())!=null){
+                ZipEntry copy=new ZipEntry(entry.getName());
+                if(entry.getTime()>=0) copy.setTime(entry.getTime());
+                zout.putNextEntry(copy);
+                ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+                int n; while((n=zin.read(buffer))!=-1) bytes.write(buffer,0,n);
+                byte[] data=bytes.toByteArray();
+                if(entry.getName().equals(targetSheet)){
+                    String xml=new String(data,"UTF-8");
+                    if(insertPaidAmountColumn) xml=insertWorksheetColumn(xml,paidAmountCol);
+                    if(insertMobileColumn) xml=insertWorksheetColumn(xml,mobileInsertCol);
+                    for(Map.Entry<String,String> update:updates.entrySet()){
+                        Boolean isNumeric=numericCells.get(update.getKey());
+                        data=replaceCell(xml,update.getKey(),update.getValue(),isNumeric!=null && isNumeric).getBytes("UTF-8");
+                        xml=new String(data,"UTF-8");
+                    }
+                    changed=true;
+                }
+                zout.write(data);
+                zout.closeEntry(); zin.closeEntry();
+            }
+        } catch(Exception e){ temp.delete(); throw e; }
+        if(!changed){ temp.delete(); throw new IOException("Excel worksheet could not be updated"); }
+        File backup=new File(file.getParentFile(),file.getName()+".bak");
+        if(backup.exists() && !backup.delete()){temp.delete(); throw new IOException("Cannot replace workbook backup");}
+        if(!file.renameTo(backup)){temp.delete(); throw new IOException("Cannot preserve original workbook");}
+        if(!temp.renameTo(file)){
+            backup.renameTo(file); temp.delete();
+            throw new IOException("Cannot finish saving workbook");
+        }
+        backup.delete();
+    }
+
+    private String columnName(int index){
+        StringBuilder name=new StringBuilder(); int value=index+1;
+        while(value>0){ int rem=(value-1)%26; name.insert(0,(char)('A'+rem)); value=(value-1)/26; }
+        return name.toString();
+    }
+
+    private String shiftCellAddress(String address,int insertAt){
+        Matcher matcher=Pattern.compile("^([A-Z]+)([0-9]+)$").matcher(address);
+        if(!matcher.matches()) return address;
+        int col=colIndex(matcher.group(1));
+        if(col>=insertAt) col++;
+        return columnName(col)+matcher.group(2);
+    }
+
+    private String shiftFormulaReferences(String formula,int insertAt){
+        Pattern refPattern=Pattern.compile("(?<![A-Z0-9_])(\\$?)([A-Z]{1,3})(\\$?)([0-9]+)");
+        Matcher matcher=refPattern.matcher(formula); StringBuffer out=new StringBuffer();
+        while(matcher.find()){
+            int col=colIndex(matcher.group(2));
+            String replacement=matcher.group();
+            if(col>=insertAt) replacement=matcher.group(1)+columnName(col+1)+matcher.group(3)+matcher.group(4);
+            matcher.appendReplacement(out,Matcher.quoteReplacement(replacement));
+        }
+        matcher.appendTail(out); return out.toString();
+    }
+
+    private String insertWorksheetColumn(String xml,int insertAt){
+        Pattern cellRef=Pattern.compile("(<c\\b[^>]*?\\br=\")([A-Z]+)([0-9]+)(\")");
+        Matcher cells=cellRef.matcher(xml); StringBuffer shiftedCells=new StringBuffer();
+        while(cells.find()){
+            int col=colIndex(cells.group(2));
+            String replacement=cells.group();
+            if(col>=insertAt) replacement=cells.group(1)+columnName(col+1)+cells.group(3)+cells.group(4);
+            cells.appendReplacement(shiftedCells,Matcher.quoteReplacement(replacement));
+        }
+        cells.appendTail(shiftedCells); xml=shiftedCells.toString();
+
+        Pattern refs=Pattern.compile("(\\bref=\")([A-Z]{1,3}[0-9]+)(?::([A-Z]{1,3}[0-9]+))?(\")");
+        Matcher ranges=refs.matcher(xml); StringBuffer shiftedRanges=new StringBuffer();
+        while(ranges.find()){
+            String first=shiftCellAddress(ranges.group(2),insertAt);
+            String last=ranges.group(3)==null?null:shiftCellAddress(ranges.group(3),insertAt);
+            String replacement=ranges.group(1)+first+(last==null?"":":"+last)+ranges.group(4);
+            ranges.appendReplacement(shiftedRanges,Matcher.quoteReplacement(replacement));
+        }
+        ranges.appendTail(shiftedRanges); xml=shiftedRanges.toString();
+
+        Pattern formulas=Pattern.compile("(<f\\b[^>]*>)(.*?)(</f>)",Pattern.DOTALL);
+        Matcher formulaMatcher=formulas.matcher(xml); StringBuffer shiftedFormulas=new StringBuffer();
+        while(formulaMatcher.find()){
+            String replacement=formulaMatcher.group(1)+shiftFormulaReferences(formulaMatcher.group(2),insertAt)+formulaMatcher.group(3);
+            formulaMatcher.appendReplacement(shiftedFormulas,Matcher.quoteReplacement(replacement));
+        }
+        formulaMatcher.appendTail(shiftedFormulas); xml=shiftedFormulas.toString();
+
+        Pattern colTag=Pattern.compile("<col\\b([^>]*)/>");
+        Matcher colMatcher=colTag.matcher(xml); StringBuffer shiftedCols=new StringBuffer();
+        int insertOneBased=insertAt+1;
+        while(colMatcher.find()){
+            String attrs=colMatcher.group(1);
+            Matcher minMatcher=Pattern.compile("\\bmin=\"([0-9]+)\"").matcher(attrs);
+            Matcher maxMatcher=Pattern.compile("\\bmax=\"([0-9]+)\"").matcher(attrs);
+            if(minMatcher.find() && maxMatcher.find()){
+                int min=Integer.parseInt(minMatcher.group(1)), max=Integer.parseInt(maxMatcher.group(1));
+                if(min>=insertOneBased){ min++; max++; }
+                else if(max>=insertOneBased) max++;
+                attrs=attrs.replaceFirst("\\bmin=\"[0-9]+\"","min=\""+min+"\"");
+                attrs=attrs.replaceFirst("\\bmax=\"[0-9]+\"","max=\""+max+"\"");
+            }
+            colMatcher.appendReplacement(shiftedCols,Matcher.quoteReplacement("<col"+attrs+"/>"));
+        }
+        colMatcher.appendTail(shiftedCols); return shiftedCols.toString();
+    }
+
+    private void writeBackToOriginal(Book book) throws Exception {
+        if(book.sourceUri==null || book.sourceUri.isEmpty()) return;
+        Uri uri=Uri.parse(book.sourceUri);
+        try(InputStream in=new BufferedInputStream(new FileInputStream(new File(getFilesDir(),book.file)));
+            OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+            if(out==null) throw new IOException("Original workbook is read-only");
+            byte[] buffer=new byte[16384]; int n;
+            while((n=in.read(buffer))!=-1) out.write(buffer,0,n);
+        }
+    }
+
+    private String replaceCell(String xml,String cellRef,String value,boolean numeric) throws IOException {
+        String quoted=Pattern.quote(cellRef);
+        Pattern rowPattern=Pattern.compile("(<row\\b(?=[^>]*\\br=\""+"([0-9]+)"+"\")[^>]*>)(.*?)(</row>)",Pattern.DOTALL);
+        Matcher rowMatcher=rowPattern.matcher(xml);
+        StringBuffer result=new StringBuffer(); boolean foundRow=false;
+        String cell;
+        if(numeric) cell="<c r=\""+cellRef+"\" t=\"n\"><v>"+value+"</v></c>";
+        else cell="<c r=\""+cellRef+"\" t=\"inlineStr\"><is><t xml:space=\"preserve\">"+escapeXml(value)+"</t></is></c>";
+        while(rowMatcher.find()){
+            if(Integer.parseInt(rowMatcher.group(2))==Integer.parseInt(cellRef.replaceAll("[^0-9]",""))){
+                foundRow=true;
+                String body=rowMatcher.group(3);
+                Pattern cellPattern=Pattern.compile("<c\\b(?=[^>]*\\br=\""+quoted+"\")[^>]*/>|<c\\b(?=[^>]*\\br=\""+quoted+"\")[^>]*>.*?</c>",Pattern.DOTALL);
+                Matcher cellMatcher=cellPattern.matcher(body);
+                String newBody=cellMatcher.replaceFirst(Matcher.quoteReplacement(cell));
+                if(newBody.equals(body)){
+                    Matcher nextCell=Pattern.compile("<c\\b[^>]*\\br=\"([A-Z]+)[0-9]+\"").matcher(body);
+                    int targetColumn=colIndex(cellRef);
+                    int insertAt=-1;
+                    while(nextCell.find()){
+                        if(colIndex(nextCell.group(1))>targetColumn){ insertAt=nextCell.start(); break; }
+                    }
+                    newBody=insertAt<0?body+cell:body.substring(0,insertAt)+cell+body.substring(insertAt);
+                }
+                rowMatcher.appendReplacement(result,Matcher.quoteReplacement(rowMatcher.group(1)+newBody+rowMatcher.group(4)));
+            }else rowMatcher.appendReplacement(result,Matcher.quoteReplacement(rowMatcher.group()));
+        }
+        rowMatcher.appendTail(result);
+        if(!foundRow) throw new IOException("Excel row "+cellRef.replaceAll("[^0-9]","")+" was not found");
+        return result.toString();
+    }
+
+    private String escapeXml(String value){
+        return value.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;");
+    }
+    @Override protected void onDestroy() {
+        stopFirestoreListener();
+        super.onDestroy();
+    }
+}

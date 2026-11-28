@@ -1,0 +1,27 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Create this account in Firebase Authentication (Email/Password) before use.
+    function isAllowedStaff() {
+      return request.auth != null
+        && request.auth.token.email in [
+          'staff@example.com'
+        ];
+    }
+
+    match /panchayats/{panchayatId}/records/{recordId} {
+      allow read, create: if isAllowedStaff();
+      allow update: if isAllowedStaff()
+        && (resource.data.get('deletionPending', false) == false
+          || (request.resource.data.get('deletionPending', false) == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletionPending'])));
+      allow delete: if isAllowedStaff();
+
+      match /history/{changeId} {
+        allow read, create: if isAllowedStaff();
+        allow update: if false;
+        allow delete: if isAllowedStaff();
+      }
+    }
+  }
+}

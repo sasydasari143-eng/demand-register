@@ -1,0 +1,25 @@
+plugins { id 'com.android.application' }
+
+// Firebase is activated automatically when the Firebase project's
+// google-services.json is placed in this app module.
+if (file('google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
+}
+
+android {
+    namespace 'com.example.demandregistersearch'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.example.demandregistersearch'
+        minSdk 24
+        targetSdk 35
+        versionCode 5
+        versionName '1.5'
+    }
+}
+
+dependencies {
+    implementation platform('com.google.firebase:firebase-bom:35.2.0')
+    implementation 'com.google.firebase:firebase-auth'
+    implementation 'com.google.firebase:firebase-firestore'
+}
