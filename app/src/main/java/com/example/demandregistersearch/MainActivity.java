@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -58,6 +59,7 @@ import java.security.NoSuchAlgorithmException;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
+    private static final String XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     private static final int PICK_XLSX = 4101;
     private static final int CREATE_FIRESTORE_REPORT = 4102;
     private static final int PICK_FIRESTORE_XLSX = 4103;
@@ -1750,8 +1752,8 @@ public class MainActivity extends Activity {
             updateMenuExcelStatus();
         }
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-        i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.ms-excel","application/octet-stream"});
+        i.setType(XLSX_MIME);
+        i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{XLSX_MIME,"application/vnd.ms-excel","application/octet-stream"});
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         startActivityForResult(i,requestCode);
     }
@@ -1828,12 +1830,14 @@ public class MainActivity extends Activity {
                 String display=getDisplayName(uri);
                 File dir=new File(getFilesDir(),"workbooks");
                 if(!dir.exists() && !dir.mkdirs()) throw new IOException("Excel ఫోల్డర్ సృష్టించలేకపోయాం");
-                destination=new File(dir,"book_"+System.currentTimeMillis()+".xlsx");
-                try(InputStream in=getContentResolver().openInputStream(uri);
-                    OutputStream out=Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? Files.newOutputStream(destination.toPath()) : new FileOutputStream(destination)) {
-                    if(in==null) throw new IOException("ఫైల్ చదవలేకపోయాం");
-                    byte[] buffer=new byte[16384]; int count;
-                    while((count=in.read(buffer))!=-1) out.write(buffer,0,count);
+                destination = File.createTempFile("book_", ".xlsx", dir);
+                try (InputStream in = openSelectedWorkbook(uri);
+                     OutputStream out = new FileOutputStream(destination)) {
+                    byte[] buffer = new byte[16384];
+                    int count;
+                    while ((count = readSelectedWorkbook(in, buffer)) != -1) {
+                        out.write(buffer, 0, count);
+                    }
                 }
                 Book imported=parseWorkbook(destination,display);
                 imported.sourceUri=uri.toString();
@@ -1841,9 +1845,41 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> finishExcelImport(imported,display,startedInMenu,forFirestore));
             } catch(Exception error) {
                 if(destination!=null && destination.exists()) destination.delete();
-                runOnUiThread(() -> failExcelImport(error));
+                runOnUiThread(() -> failExcelImport(error, forFirestore));
             }
         },"excel-file-import").start();
+    }
+
+    private InputStream openSelectedWorkbook(Uri uri) throws IOException {
+        try {
+            InputStream stream = getContentResolver().openInputStream(uri);
+            if (stream != null) return stream;
+        } catch (FileNotFoundException | SecurityException unavailable) {
+            // Some document providers only expose the requested spreadsheet format.
+        }
+        AssetFileDescriptor descriptor = null;
+        try {
+            descriptor = getContentResolver().openTypedAssetFileDescriptor(uri, XLSX_MIME, null);
+            if (descriptor != null) return descriptor.createInputStream();
+        } catch (IOException | SecurityException unavailable) {
+            if (descriptor != null) {
+                try { descriptor.close(); } catch (IOException ignored) {}
+            }
+            throw unavailableWorkbook(unavailable);
+        }
+        throw unavailableWorkbook(null);
+    }
+
+    private int readSelectedWorkbook(InputStream stream, byte[] buffer) throws IOException {
+        try {
+            return stream.read(buffer);
+        } catch (IOException unavailable) {
+            throw unavailableWorkbook(unavailable);
+        }
+    }
+
+    private IOException unavailableWorkbook(Exception cause) {
+        return new IOException("ఎంచుకున్న ఫైల్ అందుబాటులో లేదు. ఎక్సెల్ ఫైల్‌ను ఫోన్‌లోని డౌన్‌లోడ్స్‌కు సేవ్ చేసి, అక్కడి నుంచి మళ్లీ ఎంచుకోండి.", cause);
     }
 
     private void finishExcelImport(Book book,String display,boolean startedInMenu,boolean forFirestore) {
@@ -1872,11 +1908,13 @@ public class MainActivity extends Activity {
         Toast.makeText(this,"Excel file added successfully",Toast.LENGTH_LONG).show();
     }
 
-    private void failExcelImport(Exception error) {
+    private void failExcelImport(Exception error, boolean forFirestore) {
         excelUploadInProgress=false;
         String message=error.getLocalizedMessage()==null?"ఫైల్ చదవలేకపోయాం":error.getLocalizedMessage();
         excelUploadStatusText="✕ Excel జోడించలేదు: "+message;
-        if(isMenuScreenOpen()) updateMenuExcelStatus();
+        if (forFirestore && currentScreenView == firestoreImportScreen && firestoreImportStatus != null) {
+            firestoreImportStatus.setText(excelUploadStatusText);
+        } else if(isMenuScreenOpen()) updateMenuExcelStatus();
         else if(status!=null){ status.setVisibility(View.VISIBLE); status.setText(excelUploadStatusText); }
         Toast.makeText(this,"Excel చదవడంలో సమస్య: "+message,Toast.LENGTH_LONG).show();
     }
