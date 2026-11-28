@@ -107,6 +107,21 @@ public class MainActivity extends Activity {
     private View currentScreenView;
     private Runnable currentPageBackAction;
     private View menuScreenView;
+    private MenuSection openMenuSection;
+
+    private enum MenuSection {
+        DATA_SOURCE("డేటా సోర్స్"),
+        FIRESTORE_DEMAND("ఫైర్‌స్టోర్ డిమాండ్ సోర్స్"),
+        REPORTS("రిపోర్ట్స్"),
+        EXCEL_FILES("ఎక్సెల్ ఫైళ్లు"),
+        FIREBASE("ఫైర్‌బేస్ / ఫైర్‌స్టోర్");
+
+        final String title;
+
+        MenuSection(String title) {
+            this.title = title;
+        }
+    }
     private View menuExcelStatusCard;
     private TextView menuExcelStatus;
     private ProgressBar menuExcelProgress;
@@ -496,6 +511,10 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (isMenuScreenOpen() && openMenuSection != null) {
+            showMenu();
+            return;
+        }
         if (mainScreenView != null && currentScreenView != null && currentScreenView != mainScreenView) {
             returnToMainScreen();
             return;
@@ -524,19 +543,6 @@ public class MainActivity extends Activity {
             activateFirestoreMode(false);
         }
         if (search != null && !search.getText().toString().trim().isEmpty()) runSearch();
-    }
-
-    private void addMenuSection(LinearLayout panel, String title) {
-        addMenuSection(panel,title,Color.rgb(113,128,119));
-    }
-
-    private void addMenuSection(LinearLayout panel, String title, int color) {
-        TextView section = label(title, 14, color, true);
-        section.setPadding(0, dp(12), 0, dp(4));
-        panel.addView(section);
-        View divider = new View(this);
-        divider.setBackgroundColor(color == Color.rgb(24,105,76) ? Color.rgb(198,224,208) : Color.rgb(231, 237, 233));
-        panel.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
     }
 
     private TextView addMenuItem(LinearLayout panel, String text, Runnable action) {
@@ -569,6 +575,14 @@ public class MainActivity extends Activity {
     }
 
     private void showMenu() {
+        showMenu(null);
+    }
+
+    private void showMenu(MenuSection section) {
+        openMenuSection = section;
+        menuExcelStatusCard = null;
+        menuExcelStatus = null;
+        menuExcelProgress = null;
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(Color.rgb(248,249,250));
@@ -580,31 +594,78 @@ public class MainActivity extends Activity {
         back.setGravity(Gravity.CENTER);
         back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
         header.addView(back,new LinearLayout.LayoutParams(dp(46),dp(46)));
-        TextView heading = label("మెనూ / సెక్షన్లు", 20, Color.rgb(25,75,52), true);
+        TextView heading = label(section == null ? "మెనూ" : section.title, 20, Color.rgb(25,75,52), true);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0,-2,1);
         titleParams.leftMargin=dp(12); header.addView(heading,titleParams);
         page.addView(header);
-        back.setOnClickListener(v -> returnToMainScreen());
+        back.setContentDescription("వెనక్కి");
+        back.setOnClickListener(v -> onBackPressed());
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(18), dp(8), dp(18), dp(18));
 
-        addMenuSection(panel, "డేటా సోర్స్");
+        if (section == null) {
+            for (MenuSection entry : MenuSection.values()) addMenuTile(panel, entry);
+            addMenuItem(panel, "✎  కార్యదర్శి వివరాలు మార్చండి", () -> {
+                returnToMainScreen();
+                showProfileSetup();
+            });
+        } else {
+            switch (section) {
+                case DATA_SOURCE: addDataSourceMenu(panel); break;
+                case FIRESTORE_DEMAND: addFirestoreDemandMenu(panel); break;
+                case REPORTS: addReportsMenu(panel); break;
+                case EXCEL_FILES: addExcelFilesMenu(panel); break;
+                case FIREBASE: addFirebaseMenu(panel); break;
+            }
+        }
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        menuScreenView = page;
+        showFullScreenPage(page, null);
+    }
+
+    private void addMenuTile(LinearLayout panel, MenuSection section) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setGravity(Gravity.CENTER_VERTICAL);
+        tile.setMinimumHeight(dp(64));
+        tile.setPadding(dp(16), dp(12), dp(16), dp(12));
+        tile.setBackground(shape(Color.WHITE, dp(14), Color.rgb(222, 233, 226)));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(9);
+        panel.addView(tile, params);
+
+        TextView title = label(section.title, 16, Color.rgb(25, 75, 52), true);
+        tile.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView arrow = label("›", 25, Color.rgb(87, 119, 100), false);
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        tile.addView(arrow);
+        tile.setContentDescription(section.title);
+        tile.setFocusable(true);
+        tile.setOnClickListener(v -> showMenu(section));
+    }
+
+    private void addDataSourceMenu(LinearLayout panel) {
         addMenuItem(panel, (selectedSource == SOURCE_EXCEL ? "✓  " : "   ") + "Excel files", () -> { returnToMainScreen(); selectSource(SOURCE_EXCEL, false); });
         addMenuItem(panel, (selectedSource == SOURCE_FIRESTORE ? "✓  " : "   ") + "Firebase / Firestore", () -> { returnToMainScreen(); selectSource(SOURCE_FIRESTORE, true); });
         addMenuItem(panel, (selectedSource == SOURCE_ALL ? "✓  " : "   ") + "All sources", () -> { returnToMainScreen(); selectSource(SOURCE_ALL, false); });
+    }
 
-        addMenuSection(panel, "FIRESTORE DEMAND SOURCE");
+    private void addFirestoreDemandMenu(LinearLayout panel) {
         addMenuItem(panel, ("Online".equals(firestoreDemandFilter) ? "✓  " : "   ")+"Online Demand", () -> selectFirestoreDemandFilter("Online"));
         addMenuItem(panel, ("Offline".equals(firestoreDemandFilter) ? "✓  " : "   ")+"Offline Demand", () -> selectFirestoreDemandFilter("Offline"));
         addMenuItem(panel, ("All".equals(firestoreDemandFilter) ? "✓  " : "   ")+"All (Online + Offline)", () -> selectFirestoreDemandFilter("All"));
+    }
 
-        addMenuSection(panel, "రిపోర్ట్స్", Color.rgb(24,105,76));
+    private void addReportsMenu(LinearLayout panel) {
         addMenuItem(panel, "▤  Paid List", () -> showDemandReport(true));
         addMenuItem(panel, "▤  Unpaid List", () -> showDemandReport(false));
+    }
 
-        addMenuSection(panel, "EXCEL FILES");
+    private void addExcelFilesMenu(LinearLayout panel) {
         addMenuItem(panel, "＋  Add Excel file", this::openPicker);
         LinearLayout uploadStatusCard = new LinearLayout(this);
         menuExcelStatusCard = uploadStatusCard;
@@ -664,8 +725,9 @@ public class MainActivity extends Activity {
             }
             panel.addView(filesGroup);
         }
+    }
 
-        addMenuSection(panel, "FIREBASE / FIRESTORE");
+    private void addFirebaseMenu(LinearLayout panel) {
         TextView cloudAccount = label(firebaseAuth != null && firebaseAuth.getCurrentUser() != null
                 ? "Firebase ఖాతా: " + firebaseAuth.getCurrentUser().getEmail() + " · Sign out"
                 : "Firebase ఖాతాతో Sign in", 14, Color.rgb(48, 81, 65), true);
@@ -684,14 +746,6 @@ public class MainActivity extends Activity {
             selectSource(SOURCE_FIRESTORE, false); stopFirestoreListener(); activateFirestoreMode(true);
         });
         addMenuItem(panel, "⬇  Firestore records CSVగా export చేయండి", () -> { returnToMainScreen(); exportFirestoreReport(); });
-
-        addMenuSection(panel, "ఇతర సెట్టింగ్స్");
-        addMenuItem(panel, "✎  కార్యదర్శి వివరాలు మార్చండి", () -> { returnToMainScreen(); showProfileSetup(); });
-
-        ScrollView scroll = new ScrollView(this); scroll.addView(panel);
-        page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        menuScreenView = page;
-        showFullScreenPage(page,null);
     }
 
     private AlertDialog activeBooksDialog;
@@ -1734,7 +1788,7 @@ public class MainActivity extends Activity {
                     status.setText("Deleted: " + book.name + " · " + books.size() + " file(s) remaining");
                     if (activeBooksDialog != null && activeBooksDialog.isShowing()) activeBooksDialog.dismiss();
                     Toast.makeText(this, "Excel file deleted", Toast.LENGTH_SHORT).show();
-                    showMenu();
+                    showMenu(MenuSection.EXCEL_FILES);
                 }).show();
     }
 
@@ -1898,8 +1952,8 @@ public class MainActivity extends Activity {
             buildScreen();
             status.setVisibility(View.VISIBLE);
             status.setText(excelUploadStatusText);
-        } else if(isMenuScreenOpen()) {
-            showMenu();
+        } else if(isMenuScreenOpen() && openMenuSection == MenuSection.EXCEL_FILES) {
+            showMenu(MenuSection.EXCEL_FILES);
         } else {
             if(search!=null) search.setText("");
             if(results!=null) results.removeAllViews();
