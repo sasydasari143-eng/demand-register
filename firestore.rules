@@ -23,5 +23,22 @@ service cloud.firestore {
         allow delete: if isAllowedStaff();
       }
     }
+
+    match /accounts/{accountId}/panchayats/{panchayatId}/records/{recordId} {
+      function ownsAccount() {
+        return request.auth != null && request.auth.uid == accountId;
+      }
+
+      allow read, create, delete: if ownsAccount();
+      allow update: if ownsAccount()
+        && (resource.data.get('deletionPending', false) == false
+          || (request.resource.data.get('deletionPending', false) == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletionPending'])));
+
+      match /history/{changeId} {
+        allow read, create, delete: if ownsAccount();
+        allow update: if false;
+      }
+    }
   }
 }

@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
     private static final int CLOUD_DELETE_BATCH_SIZE = 20;
     private static final int CLOUD_HISTORY_DELETE_BATCH_SIZE = 200;
     private static final int CLOUD_PAYMENT_SYNC_BATCH_SIZE = 200;
-    private static final String FIRESTORE_DELETE_ADMIN_EMAIL = "staff@example.com";
+    private static final String LEGACY_FIRESTORE_ACCOUNT_EMAIL = "staff@example.com";
     private static final String LEGACY_ONLINE_SOURCE_WORKBOOK = "ONLINE DEMAND REGISTER 2026-27 print.xlsx";
     private static final String BLANK_HEADER_PREFIX = "_blank_header_col_";
     private final ArrayList<Book> books = new ArrayList<>();
@@ -235,9 +235,90 @@ public class MainActivity extends Activity {
         prefs.edit().putInt(PREF_SEARCH_SOURCE, selectedSource).apply();
         initializeFirebaseIfAvailable();
         loadSavedBooks();
-        if(hasProfile() && (!books.isEmpty() || selectedSource != SOURCE_EXCEL)) buildScreen();
-        else if(hasProfile()) showExcelSetup();
-        else showProfileSetup();
+        if (!hasProfile()) {
+            if (firebaseAuth != null && firebaseAuth.getCurrentUser() != null) showProfileSetup();
+            else showInitialSignIn();
+        } else {
+            buildScreen();
+        }
+    }
+
+    private void showInitialSignIn() {
+        showAccountEntry(false);
+    }
+
+    private void showAccountEntry(boolean creatingAccount) {
+        ScrollView page = new ScrollView(this);
+        page.setFillViewport(true);
+        page.setBackgroundColor(Color.rgb(244,248,245));
+        applySafeWindowInsets(page,20,24,18);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        page.addView(form);
+        TextView heading = label(creatingAccount ? "కొత్త ఫైర్‌బేస్ ఖాతా" : "డిమాండ్ రిజిస్టర్",25,Color.rgb(24,92,65),true);
+        form.addView(heading);
+        TextView intro = label(creatingAccount ? "మీ సొంత క్లౌడ్ రిజిస్టర్ కోసం ఇమెయిల్ ఖాతాను సృష్టించండి." : "ఫైర్‌స్టోర్ కోసం సైన్ ఇన్ చేయండి. ఫోన్‌లోని ఎక్సెల్ ఫైళ్ల కోసం స్కిప్ చేయవచ్చు.",15,Color.rgb(46,66,56),false);
+        intro.setPadding(0,dp(8),0,dp(22));
+        form.addView(intro);
+
+        EditText email = addProfileField(form,"ఇమెయిల్","ఇమెయిల్ నమోదు చేయండి","");
+        email.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        EditText password = addProfileField(form,"పాస్‌వర్డ్","పాస్‌వర్డ్ నమోదు చేయండి","");
+        password.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        TextView message = label("",14,Color.rgb(160,45,45),false);
+        form.addView(message);
+        TextView submit = createFirestoreDeleteButton(creatingAccount ? "ఖాతా సృష్టించండి" : "సైన్ ఇన్ చేసి కొనసాగించండి",true);
+        form.addView(submit,new LinearLayout.LayoutParams(-1,-2));
+        TextView switchMode = addMenuItem(form, creatingAccount ? "సైన్ ఇన్‌కు తిరిగి వెళ్లండి" : "కొత్త ఖాతా సృష్టించండి",
+                () -> showAccountEntry(!creatingAccount));
+        TextView skip = addMenuItem(form,"స్కిప్",() -> {
+            selectExcelSource();
+            if (hasProfile()) buildScreen();
+            else showProfileSetup();
+        });
+        showFullScreenPage(page,null);
+        submit.setOnClickListener(v -> {
+            if (firebaseAuth == null) {
+                message.setText("ఫైర్‌బేస్ అమరికలు అందుబాటులో లేవు. స్కిప్ ద్వారా కొనసాగవచ్చు.");
+                return;
+            }
+            String address = email.getText().toString().trim();
+            String secret = password.getText().toString();
+            if (address.isEmpty() || secret.isEmpty()) {
+                message.setText("ఇమెయిల్, పాస్‌వర్డ్ రెండూ నమోదు చేయండి.");
+                return;
+            }
+            if (creatingAccount && secret.length() < 6) {
+                password.setError("కనీసం ఆరు అక్షరాల పాస్‌వర్డ్ ఇవ్వండి.");
+                return;
+            }
+            submit.setEnabled(false);
+            skip.setEnabled(false);
+            switchMode.setEnabled(false);
+            message.setText("");
+            (creatingAccount ? firebaseAuth.createUserWithEmailAndPassword(address,secret)
+                    : firebaseAuth.signInWithEmailAndPassword(address,secret)).addOnCompleteListener(this, task -> {
+                if (currentScreenView != page) {
+                    if (task.isSuccessful()) firebaseAuth.signOut();
+                    return;
+                }
+                submit.setEnabled(true);
+                skip.setEnabled(true);
+                switchMode.setEnabled(true);
+                if (!task.isSuccessful()) {
+                    message.setText(creatingAccount ? "ఖాతా సృష్టించలేకపోయాం. ఇమెయిల్, పాస్‌వర్డ్, ఇంటర్నెట్‌ను తనిఖీ చేయండి."
+                            : "సైన్ ఇన్ కాలేదు. ఖాతా వివరాలు, ఇంటర్నెట్‌ను తనిఖీ చేయండి.");
+                    return;
+                }
+                password.setText("");
+                selectedSource = SOURCE_FIRESTORE;
+                prefs.edit().putInt(PREF_SEARCH_SOURCE, selectedSource).apply();
+                ((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE))
+                        .hideSoftInputFromWindow(submit.getWindowToken(),0);
+                if (hasProfile()) buildScreen();
+                else showProfileSetup();
+            });
+        });
     }
 
     private void initializeFirebaseIfAvailable() {
@@ -368,9 +449,8 @@ public class MainActivity extends Activity {
     }
 
     private void continueAfterProfile(){
-        if(selectedSource == SOURCE_FIRESTORE || selectedSource == SOURCE_ALL) buildScreen();
-        else if(books.isEmpty()) showExcelSetup();
-        else buildScreen();
+        excelSetupRequired = false;
+        buildScreen();
     }
 
     private void showExcelSetup(){
@@ -736,9 +816,18 @@ public class MainActivity extends Activity {
         cloudAccount.setOnClickListener(v -> {
             returnToMainScreen();
             if (firebaseAuth != null && firebaseAuth.getCurrentUser() != null) {
-                firebaseAuth.signOut(); stopFirestoreListener(); cloudBook = null;
+                if (cloudDeleteInProgress || firestoreImportInProgress) {
+                    Toast.makeText(this,"ప్రస్తుత ఫైర్‌స్టోర్ పని పూర్తయ్యాక సైన్ అవుట్ చేయండి.",Toast.LENGTH_LONG).show();
+                    return;
+                }
+                firebaseAuth.signOut();
+                stopFirestoreListener();
+                cloudBook = null;
+                firestoreSearchHits.clear();
+                results.removeAllViews();
+                status.setVisibility(View.GONE);
                 Toast.makeText(this, "Firebase నుంచి సైన్ అవుట్ అయ్యారు", Toast.LENGTH_SHORT).show();
-            } else activateFirestoreMode(true);
+            } else showAccountEntry(false);
         });
         addMenuItem(panel, "☁  Excel ఫైల్‌ను Firestore‌కు upload చేయండి", this::showFirestoreImportPicker);
         addMenuItem(panel, "🗑  Firestore Cloud Sync Delete", this::openFirestoreDeleteAuthentication);
@@ -855,7 +944,12 @@ public class MainActivity extends Activity {
         return sha256Hex(district + "|" + mandal + "|" + village).substring(0, 40);
     }
 
-    private String firestoreRecordsPath() { return "panchayats/" + panchayatKey() + "/records"; }
+    private String firestoreRecordsPath() {
+        String path = "panchayats/" + panchayatKey() + "/records";
+        FirebaseUser user = firebaseAuth == null ? null : firebaseAuth.getCurrentUser();
+        if (user == null) throw new IllegalStateException("Firestore sign-in required");
+        return LEGACY_FIRESTORE_ACCOUNT_EMAIL.equals(user.getEmail()) ? path : "accounts/" + user.getUid() + "/" + path;
+    }
 
     private String sha256Hex(String value) {
         try {
@@ -980,6 +1074,11 @@ public class MainActivity extends Activity {
             showFirebaseSetupMessage();
             return;
         }
+        FirebaseUser activeUser = firebaseAuth.getCurrentUser();
+        if (activeUser == null) {
+            showCloudLoginDialog(this::openFirestoreDeleteAuthentication);
+            return;
+        }
         LinearLayout page = createFirestoreDeletePage("Firestore Cloud Delete", this::returnToMainScreen);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -987,13 +1086,12 @@ public class MainActivity extends Activity {
         TextView message = label("డిలీట్ నిర్వహణకు అధీకృత Firebase ఖాతాతో మళ్లీ లాగిన్ చేయండి. పాస్‌వర్డ్ ఈ యాప్‌లో భద్రపరచబడదు.",14,Color.rgb(70,82,74),false);
         message.setPadding(0,0,0,dp(12));
         content.addView(message);
-        FirebaseUser activeUser = firebaseAuth.getCurrentUser();
-        String activeEmail = activeUser == null || activeUser.getEmail() == null ? "" : activeUser.getEmail();
+        String activeEmail = activeUser.getEmail() == null ? "" : activeUser.getEmail();
         EditText email = addEditNameField(content,"Firebase Email ID",activeEmail);
         email.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         EditText password = addEditNameField(content,"Firebase Password","");
         password.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        TextView authStatus = label("డిలీట్ అనుమతి ఉన్న ఖాతా: " + FIRESTORE_DELETE_ADMIN_EMAIL,12,Color.rgb(93,105,98),false);
+        TextView authStatus = label("ప్రస్తుత ఫైర్‌స్టోర్ ఖాతా: " + activeEmail,12,Color.rgb(93,105,98),false);
         authStatus.setPadding(0,dp(9),0,dp(8));
         content.addView(authStatus);
         TextView submit = createFirestoreDeleteButton("ధృవీకరించి కొనసాగించండి",true);
@@ -1007,21 +1105,19 @@ public class MainActivity extends Activity {
                 authStatus.setText("Email, Password రెండూ నమోదు చేయండి");
                 return;
             }
-            if (!FIRESTORE_DELETE_ADMIN_EMAIL.equalsIgnoreCase(address)) {
-                authStatus.setText("ఈ Email‌కు Firestore delete అనుమతి లేదు");
+            FirebaseUser user = firebaseAuth.getCurrentUser();
+            if (!activeEmail.equalsIgnoreCase(address) || user == null || !activeUser.getUid().equals(user.getUid())) {
+                authStatus.setText("ప్రస్తుతం ప్రవేశించిన ఖాతా వివరాలనే ఇవ్వండి.");
                 return;
             }
             submit.setEnabled(false);
             authStatus.setText("Firebase ఖాతాను ధృవీకరిస్తోంది…");
-            FirebaseUser user = firebaseAuth.getCurrentUser();
-            if (user != null && address.equalsIgnoreCase(user.getEmail() == null ? "" : user.getEmail())) {
-                user.reauthenticate(EmailAuthProvider.getCredential(address,secret))
-                        .addOnCompleteListener(this, task -> finishFirestoreDeleteAuthentication(task.isSuccessful(), task.getException(), authStatus, submit, password));
-            } else {
-                if (user != null) firebaseAuth.signOut();
-                firebaseAuth.signInWithEmailAndPassword(address,secret)
-                        .addOnCompleteListener(this, task -> finishFirestoreDeleteAuthentication(task.isSuccessful(), task.getException(), authStatus, submit, password));
-            }
+            user.reauthenticate(EmailAuthProvider.getCredential(address,secret))
+                    .addOnCompleteListener(this, task -> {
+                        FirebaseUser current = firebaseAuth.getCurrentUser();
+                        if (currentScreenView != page || current == null || !activeUser.getUid().equals(current.getUid())) return;
+                        finishFirestoreDeleteAuthentication(task.isSuccessful(), task.getException(), authStatus, submit, password);
+                    });
         });
     }
 
@@ -1030,13 +1126,6 @@ public class MainActivity extends Activity {
         if (!success) {
             submit.setEnabled(true);
             authStatus.setText("లాగిన్ కాలేదు: " + (error == null ? "ఖాతా వివరాలు తనిఖీ చేయండి" : error.getLocalizedMessage()));
-            return;
-        }
-        FirebaseUser user = firebaseAuth.getCurrentUser();
-        if (user == null || !FIRESTORE_DELETE_ADMIN_EMAIL.equalsIgnoreCase(user.getEmail() == null ? "" : user.getEmail())) {
-            firebaseAuth.signOut();
-            submit.setEnabled(true);
-            authStatus.setText("ఈ Firebase ఖాతాకు డిలీట్ అనుమతి లేదు");
             return;
         }
         selectedCloudWorkbooks.clear();
@@ -1371,7 +1460,7 @@ public class MainActivity extends Activity {
     private void runCloudDeletion(ArrayList<DocumentReference> records, String description, TextView statusView,
                                   ProgressBar progressView, View actionButton, Runnable onSuccess) {
         FirebaseUser user = firebaseAuth == null ? null : firebaseAuth.getCurrentUser();
-        if (user == null || !FIRESTORE_DELETE_ADMIN_EMAIL.equalsIgnoreCase(user.getEmail())) {
+        if (user == null) {
             finishCloudDeleteFailure(new IllegalStateException("మళ్లీ అధీకృత ఖాతాతో ప్రవేశించండి"),
                     statusView, progressView, actionButton);
             return;

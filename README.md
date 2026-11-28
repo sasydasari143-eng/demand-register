@@ -32,7 +32,7 @@ Demand Register is an Android app for Gram Panchayat staff who maintain village 
 ## Getting started
 
 1. Open the project in Android Studio and let Gradle sync. The app supports Android 7.0 and later.
-2. Run the app and enter the Panchayat secretary, village, mandal, and district.
+2. Open the app and sign in, create a Firebase account, or skip to work with local Excel files. Then enter the Panchayat secretary, village, mandal, and district.
 3. For local use, add an Excel workbook in `.xlsx` format. For shared use, configure Firebase, sign in, and open the Firestore import screen.
 
 To build a debug APK from this repository on Windows, run:
@@ -46,14 +46,14 @@ The APK is generated at `app/build/outputs/apk/debug/app-debug.apk`.
 ## Configure Firebase for a shared register
 
 1. Register the Android package `com.example.demandregistersearch` in your Firebase project and put its `google-services.json` in `app/`.
-2. Enable Cloud Firestore and Firebase Authentication with Email/Password. Create the staff account and replace the example staff email in `firestore.rules` and the deletion account constant in `MainActivity.java` before deploying.
+2. Enable Cloud Firestore and Firebase Authentication with Email/Password. New accounts access only their own data, under their Firebase user ID. If you have a legacy shared register, replace the example legacy account email in `firestore.rules` and the legacy account constant in `MainActivity.java` before deploying.
 3. Publish the Firestore rules and indexes from this repository to your Firebase project.
 
 ```sh
 firebase deploy --only firestore:rules,firestore:indexes --project YOUR_FIREBASE_PROJECT_ID
 ```
 
-Use the same village, mandal, and district spelling on every device that should share the register. If old cloud records do not appear in indexed search, re-import the workbook with the current app to populate its search data.
+Use the same Firebase account and the same village, mandal, and district spelling on every device that should share the register. If old cloud records do not appear in indexed search, re-import the workbook with the current app to populate its search data.
 
 ## Source layout
 
