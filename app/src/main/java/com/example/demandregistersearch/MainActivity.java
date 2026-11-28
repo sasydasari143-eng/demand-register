@@ -60,6 +60,7 @@ import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
     private static final String XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    private static final int BACK_TOOLBAR_TOP_PADDING_DP = 20;
     private static final int PICK_XLSX = 4101;
     private static final int CREATE_FIRESTORE_REPORT = 4102;
     private static final int PICK_FIRESTORE_XLSX = 4103;
@@ -589,7 +590,7 @@ public class MainActivity extends Activity {
         applySafeWindowInsets(page,0,4,8);
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(14),dp(12),dp(14),dp(12));
+        header.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(12));
         TextView back = label("‹", 34, Color.rgb(35,45,42), true);
         back.setGravity(Gravity.CENTER);
         back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
@@ -944,10 +945,11 @@ public class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(Color.rgb(247,250,248));
+        applySafeWindowInsets(page,0,4,8);
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(14),dp(12),dp(14),dp(12));
+        toolbar.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(12));
         TextView back = label("‹",34,Color.rgb(35,45,42),true);
         back.setGravity(Gravity.CENTER);
         back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
@@ -1447,11 +1449,12 @@ public class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(Color.rgb(247, 250, 248));
+        applySafeWindowInsets(page,0,4,8);
 
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(14), dp(12), dp(14), dp(12));
+        toolbar.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(12));
         TextView back = label("‹", 34, Color.rgb(35,45,42), true);
         back.setGravity(Gravity.CENTER);
         back.setBackground(shape(Color.WHITE, dp(12), Color.rgb(230,233,232)));
@@ -2664,7 +2667,7 @@ public class MainActivity extends Activity {
         applySafeWindowInsets(page,0,4,8);
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(14),dp(12),dp(14),dp(12));
+        toolbar.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(12));
         TextView back = label("‹",34,Color.rgb(35,45,42),true);
         back.setGravity(Gravity.CENTER);
         back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
@@ -2868,7 +2871,7 @@ public class MainActivity extends Activity {
         applySafeWindowInsets(page,0,4,8);
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(14),dp(12),dp(14),dp(12));
+        toolbar.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(12));
         TextView back = label("‹",34,Color.rgb(35,45,42),true);
         back.setGravity(Gravity.CENTER); back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
         toolbar.addView(back,new LinearLayout.LayoutParams(dp(46),dp(46)));
@@ -3332,7 +3335,7 @@ public class MainActivity extends Activity {
         applySafeWindowInsets(page,0,4,8);
         LinearLayout pageToolbar=new LinearLayout(this);
         pageToolbar.setGravity(Gravity.CENTER_VERTICAL);
-        pageToolbar.setPadding(dp(14),dp(12),dp(14),dp(12));
+        pageToolbar.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(12));
         TextView pageBack=label("‹",34,Color.rgb(35,45,42),true);
         pageBack.setGravity(Gravity.CENTER);
         pageBack.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));

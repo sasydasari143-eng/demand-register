@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demand Register Gram Panchayat | Android App</title>
+  <meta name="description" content="Demand Register is an Android app for Gram Panchayat staff to search household demand records, record payments and receipts, and review arrears using Excel or Cloud Firestore.">
+  <link rel="canonical" href="https://sasydasari143-eng.github.io/demand-register/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Demand Register Gram Panchayat">
+  <meta property="og:description" content="An Android app for household demand records, payment collections and arrears reports.">
+  <meta property="og:url" content="https://sasydasari143-eng.github.io/demand-register/">
+  <meta property="og:image" content="https://sasydasari143-eng.github.io/demand-register/images/profile-and-search.png">
+  <meta property="og:image:alt" content="App design preview showing Panchayat profile setup and household search in Telugu.">
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, sans-serif;
+      color: #18322a;
+      background: #f7f5ed;
+      font-synthesis: none;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(100% - 2.5rem, 69rem); margin: auto; }
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      align-items: center;
+      gap: clamp(2rem, 5vw, 5rem);
+      padding-block: clamp(3rem, 8vw, 7rem) clamp(2.5rem, 6vw, 5rem);
+    }
+    h1 {
+      margin: 0;
+      font-size: clamp(2.65rem, 5.5vw, 4.8rem);
+      line-height: 1.03;
+      letter-spacing: -.045em;
+      text-wrap: balance;
+    }
+    p { line-height: 1.65; }
+    .telugu { margin: .8rem 0 1rem; color: #416459; font-weight: 600; }
+    .summary { max-width: 35ch; font-size: 1.125rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: .65rem; margin-top: 1.6rem; }
+    .button {
+      display: inline-flex;
+      min-height: 2.9rem;
+      align-items: center;
+      padding: .55rem 1rem;
+      border: 1px solid #226751;
+      border-radius: .65rem;
+      color: #175640;
+      font-weight: 650;
+      text-decoration: none;
+    }
+    .button.primary { color: #fff; background: #175640; }
+    .button:hover { box-shadow: inset 0 0 0 2px currentColor; }
+    a:focus-visible { outline: 3px solid #9a471d; outline-offset: 4px; }
+    figure { margin: 0; }
+    img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border: 1px solid #cbdad2;
+      border-radius: 1rem;
+    }
+    figcaption { margin-top: .65rem; color: #416459; font-size: .875rem; }
+    .features { border-top: 1px solid #cbdad2; padding-block: 1.75rem 3rem; }
+    h2 { margin: 0; font-size: 1.65rem; }
+    ul {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1.5rem;
+      padding-left: 1.15rem;
+      margin-bottom: 0;
+      line-height: 1.6;
+    }
+    li::marker { color: #226751; }
+    @media (max-width: 46rem) {
+      .hero, ul { grid-template-columns: 1fr; }
+      ul { gap: .75rem; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="hero" aria-labelledby="project-title">
+      <div>
+        <h1 id="project-title">Demand Register Gram Panchayat</h1>
+        <p class="telugu" lang="te">గ్రామ పంచాయతీ డిమాండ్ రిజిస్టర్</p>
+        <p class="summary">An Android app for Gram Panchayat staff to find household demand records, record payments and receipts, and track unpaid amounts.</p>
+        <div class="actions">
+          <a class="button primary" href="https://github.com/sasydasari143-eng/demand-register/releases/latest">Get the latest Android APK</a>
+          <a class="button" href="https://github.com/sasydasari143-eng/demand-register">View the source</a>
+        </div>
+      </div>
+      <figure>
+        <img src="images/profile-and-search.png" width="1540" height="1320" alt="Panchayat profile setup and household search screens in Telugu.">
+        <figcaption>App design preview with sample records.</figcaption>
+      </figure>
+    </section>
+    <section class="features" aria-labelledby="features-title">
+      <h2 id="features-title">What staff can do</h2>
+      <ul>
+        <li><strong>Find records.</strong> Search Excel workbooks or records shared through Cloud Firestore.</li>
+        <li><strong>Record collections.</strong> Enter payment status, amounts and receipt numbers.</li>
+        <li><strong>Review arrears.</strong> Open paid and unpaid reports and export cloud records to CSV.</li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

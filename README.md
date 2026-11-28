@@ -1,6 +1,8 @@
-# Demand Register
+# Demand Register Gram Panchayat
 
 Demand Register is an Android app for Gram Panchayat staff who maintain village demand registers. It helps staff find household records, record payments and receipts, and see which demands are still unpaid. Staff can work with Excel files on their phones or use Cloud Firestore to share a register across authorized devices.
+
+[Project website](https://sasydasari143-eng.github.io/demand-register/) · [Latest Android release](https://github.com/sasydasari143-eng/demand-register/releases/latest)
 
 ![Design preview of the Panchayat profile and household search](docs/images/profile-and-search.png)
 
