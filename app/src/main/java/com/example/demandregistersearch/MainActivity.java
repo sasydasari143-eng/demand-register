@@ -1600,18 +1600,9 @@ public class MainActivity extends Activity {
     }
 
     private String stableFirestoreRecordId(Book book, JSONObject row, String demandType) {
-        String assessment = "";
-        String house = "";
-        for (String header : book.headers) {
-            String normalized = header.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
-            if (assessment.isEmpty() && (normalized.contains("asmtno") || normalized.contains("assessmentno"))) assessment = row.optString(header, "").trim();
-            if (house.isEmpty() && (normalized.contains("houseno") || normalized.contains("housenumber"))) house = row.optString(header, "").trim();
-        }
-        String identity;
-        if (!assessment.isEmpty()) identity = "assessment|" + assessment.toLowerCase(Locale.ROOT) + "|" + house.toLowerCase(Locale.ROOT);
-        else identity = "source|" + book.name.toLowerCase(Locale.ROOT) + "|" + row.optString("_sheet", "0") + "|" + row.optString("_row", "");
-        String typeSuffix = demandType.toLowerCase(Locale.ROOT).contains("offline") ? "|offline" : "";
-        return sha256Hex(panchayatKey() + "|" + identity + typeSuffix).substring(0, 40);
+        String source = firestoreSourceRowKey(book.name, demandType,
+                row.optInt("_sheet", 0), row.optInt("_row", 0));
+        return sha256Hex(panchayatKey() + "|" + source).substring(0, 40);
     }
 
     private void importBooksToFirestore(ArrayList<Book> selectedBooks, ArrayList<String> demandTypes) {
@@ -2742,6 +2733,7 @@ public class MainActivity extends Activity {
                     Book reportBook = createFirestoreReportBook(reportDocuments,demandType);
                     LinkedHashMap<String,SearchHit> unique = new LinkedHashMap<>();
                     addReportBook(unique,reportBook);
+                    ArrayList<String> duplicates = findReportDuplicates(reportBook, paidReport);
                     ArrayList<SearchHit> reportRows = new ArrayList<>();
                     double amountTotal = 0;
                     double recordedPaidTotal = 0;
@@ -2757,7 +2749,7 @@ public class MainActivity extends Activity {
                     final double recordedTotal = recordedPaidTotal;
                     runOnUiThread(() -> {
                         if (isFinishing() || isDestroyed() || currentScreenView != loadingPage) return;
-                        showDemandReportScreen(paidReport,demandType,reportRows,total,recordedTotal);
+                        showDemandReportScreen(paidReport,demandType,reportRows,total,recordedTotal,duplicates);
                     });
                 } catch (RuntimeException reportError) {
                     android.util.Log.e("DemandReport", "Unable to prepare demand report", reportError);
@@ -2864,7 +2856,37 @@ public class MainActivity extends Activity {
         return page;
     }
 
-    private void showDemandReportScreen(boolean paidReport, String demandType, ArrayList<SearchHit> rows, double totalAmount, double recordedPaidTotal) {
+    private String reportExcelLocation(Book book, JSONObject record) {
+        String workbook = record.optString("_sourceWorkbook", book.name);
+        String row = record.optString("_row", "").trim();
+        return workbook + " · షీట్ " + (record.optInt("_sheet", 0) + 1)
+                + (row.isEmpty() ? " · వరుస సంఖ్య అందుబాటులో లేదు" : " · ఎక్సెల్ వరుస " + row);
+    }
+
+    private ArrayList<String> findReportDuplicates(Book book, boolean paidReport) {
+        LinkedHashMap<String, ArrayList<JSONObject>> groups = new LinkedHashMap<>();
+        for (int i = 0; i < book.rows.length(); i++) {
+            JSONObject record = book.rows.optJSONObject(i);
+            if (record == null || isPaidYes(record) != paidReport) continue;
+            String house = normalizeHouseNumber(recordField(record,"House Number","House No","H.No","Door No"));
+            String owner = java.text.Normalizer.normalize(recordField(record,"Owner Name","Name"), java.text.Normalizer.Form.NFC)
+                    .toLowerCase(Locale.ROOT).replaceAll("[\\p{Z}\\s]+", " ").trim();
+            if (house.isEmpty() || owner.isEmpty()) continue;
+            groups.computeIfAbsent(house + "|" + owner, key -> new ArrayList<>()).add(record);
+        }
+        ArrayList<String> duplicates = new ArrayList<>();
+        for (ArrayList<JSONObject> group : groups.values()) {
+            if (group.size() < 2) continue;
+            JSONObject first = group.get(0);
+            StringBuilder details = new StringBuilder(recordField(first,"Owner Name","Name"))
+                    .append(" · ఇంటి నంబరు ").append(recordField(first,"House Number","House No","H.No","Door No"));
+            for (JSONObject entry : group) details.append("\n").append(reportExcelLocation(book, entry));
+            duplicates.add(details.toString());
+        }
+        return duplicates;
+    }
+
+    private void showDemandReportScreen(boolean paidReport, String demandType, ArrayList<SearchHit> rows, double totalAmount, double recordedPaidTotal, ArrayList<String> duplicates) {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(Color.rgb(248,249,250));
@@ -2896,6 +2918,14 @@ public class MainActivity extends Activity {
         TextView summary = label(demandType + " " + (paidReport ? "Paid List" : "Unpaid List") + " · " + rows.size() + " records", 15, Color.rgb(35, 80, 56), true);
         summary.setPadding(dp(2), dp(3), dp(2), dp(7));
         summaryBox.addView(summary);
+        addMenuItem(summaryBox, "డబుల్ ఎంట్రీలు · " + duplicates.size() + " సమూహాలు", () ->
+                new AlertDialog.Builder(this)
+                        .setTitle(demandType + " · డబుల్ ఎంట్రీలు")
+                        .setPositiveButton("మూసివేయండి", null)
+                        .setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1,
+                                duplicates.isEmpty() ? Collections.singletonList("డబుల్ ఎంట్రీలు లేవు") : duplicates) {
+                            @Override public boolean isEnabled(int position) { return false; }
+                        }, null).show());
         page.addView(summaryBox);
         if (rows.isEmpty()) {
             TextView empty = label("No records found", 14, Color.GRAY, false);
@@ -2937,7 +2967,7 @@ public class MainActivity extends Activity {
                         card.addView(label("Demand Total (Arrears + Total): "+formatMoney(unpaidAmount(record)),14,Color.rgb(56,95,75),false));
                     }
                     else card.addView(label("అన్పెయిడ్ అమౌంట్: "+formatMoney(unpaidAmount(record)),14,Color.rgb(160,45,45),true));
-                    card.addView(label("Source: "+hit.sourceLabel,12,Color.GRAY,false));
+                    card.addView(label(reportExcelLocation(hit.book, record),12,Color.GRAY,false));
                     return card;
                 }
             });
