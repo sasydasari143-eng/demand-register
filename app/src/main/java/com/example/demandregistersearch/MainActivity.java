@@ -59,6 +59,19 @@ import java.security.NoSuchAlgorithmException;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
+    private static final int DEFAULT_APP_COLOR = 0xff18694c;
+    private static final String APPEARANCE = "appearance";
+    private boolean darkTheme;
+    private int appColor;
+
+    private static final int SAVE_REPORT = 4202;
+    private static final String PROFILE_LGD = "profile_lgd";
+    private TlrSource tlrSource;
+    private String tlrCandidate = "";
+    private ReportData pendingReportExport;
+    private boolean exportAsPdf;
+    private Runnable reportBack;
+
     private static final String XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     private static final int BACK_TOOLBAR_TOP_PADDING_DP = 20;
     private static final int PICK_XLSX = 4101;
@@ -115,7 +128,10 @@ public class MainActivity extends Activity {
         FIRESTORE_DEMAND("ఫైర్‌స్టోర్ డిమాండ్ సోర్స్"),
         REPORTS("రిపోర్ట్స్"),
         EXCEL_FILES("ఎక్సెల్ ఫైళ్లు"),
-        FIREBASE("ఫైర్‌బేస్ / ఫైర్‌స్టోర్");
+        FIREBASE("ఫైర్‌బేస్ / ఫైర్‌స్టోర్"),
+        ERROR_REPORT("Error Report"),
+        TLR("Trade License TLR Report"),
+        SETTINGS("Settings");
 
         final String title;
 
@@ -211,14 +227,18 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onCreate(Bundle state) {
+        SharedPreferences appearance = getSharedPreferences(APPEARANCE, MODE_PRIVATE);
+        darkTheme = appearance.getBoolean("dark", false);
+        appColor = appearance.getInt("color", DEFAULT_APP_COLOR);
+        if (darkTheme) setTheme(R.style.AppThemeDark);
         super.onCreate(state);
-        getWindow().setStatusBarColor(Color.rgb(255,255,255));
-        getWindow().setNavigationBarColor(Color.rgb(255,255,255));
+        getWindow().setStatusBarColor(uiFill(Color.WHITE));
+        getWindow().setNavigationBarColor(uiFill(Color.WHITE));
         int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         }
-        getWindow().getDecorView().setSystemUiVisibility(flags);
+        getWindow().getDecorView().setSystemUiVisibility(darkTheme ? 0 : flags);
 
         prefs = getSharedPreferences("uploaded_books", MODE_PRIVATE);
         selectedSource = prefs.getInt(PREF_SEARCH_SOURCE, SOURCE_FIRESTORE);
@@ -233,6 +253,7 @@ public class MainActivity extends Activity {
         }
         if (selectedSource < SOURCE_EXCEL || selectedSource > SOURCE_ALL) selectedSource = SOURCE_FIRESTORE;
         prefs.edit().putInt(PREF_SEARCH_SOURCE, selectedSource).apply();
+        ReleaseUpdates.schedule(this);
         initializeFirebaseIfAvailable();
         loadSavedBooks();
         if (!hasProfile()) {
@@ -240,7 +261,21 @@ public class MainActivity extends Activity {
             else showInitialSignIn();
         } else {
             buildScreen();
+            if (state != null) {
+                String query = state.getString("search_query", "");
+                if (search != null && !query.isEmpty()) {
+                    search.setText(query);
+                    runSearch();
+                }
+                if (state.getBoolean("settings_open")) showMenu(MenuSection.SETTINGS);
+            }
         }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean("settings_open", isMenuScreenOpen() && openMenuSection == MenuSection.SETTINGS);
+        if (search != null) state.putString("search_query", search.getText().toString());
     }
 
     private void showInitialSignIn() {
@@ -250,7 +285,7 @@ public class MainActivity extends Activity {
     private void showAccountEntry(boolean creatingAccount) {
         ScrollView page = new ScrollView(this);
         page.setFillViewport(true);
-        page.setBackgroundColor(Color.rgb(244,248,245));
+        page.setBackgroundColor(uiFill(Color.rgb(244,248,245)));
         applySafeWindowInsets(page,20,24,18);
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
@@ -334,12 +369,43 @@ public class MainActivity extends Activity {
         }
     }
 
+    private int mixColor(int base, int tint, float amount) {
+        return Color.rgb(
+                Math.round(Color.red(base) + (Color.red(tint) - Color.red(base)) * amount),
+                Math.round(Color.green(base) + (Color.green(tint) - Color.green(base)) * amount),
+                Math.round(Color.blue(base) + (Color.blue(tint) - Color.blue(base)) * amount));
+    }
+
+    private int uiFill(int color) {
+        if (Color.alpha(color) == 0) return color;
+        int green = Color.green(color);
+        boolean branded = green - Color.red(color) >= 8 && green - Color.blue(color) >= 4;
+        if (darkTheme && Color.luminance(color) > .48f) {
+            return mixColor(0xff181a1b, branded ? appColor : color, .14f);
+        }
+        if (!branded || appColor == DEFAULT_APP_COLOR) return color;
+        if (Color.luminance(color) > .48f) return mixColor(Color.WHITE, appColor, .13f);
+        return contrastAccent();
+    }
+
+    private int contrastAccent() {
+        return Color.luminance(appColor) > .18f ? mixColor(appColor, Color.BLACK, .44f) : appColor;
+    }
+
+    private int uiText(int color) {
+        if (color == Color.WHITE) return color;
+        boolean branded = Color.green(color) - Color.red(color) >= 8
+                && Color.green(color) - Color.blue(color) >= 4;
+        if (darkTheme) return branded ? mixColor(appColor, Color.WHITE, .70f) : mixColor(color, Color.WHITE, .75f);
+        return branded && appColor != DEFAULT_APP_COLOR ? contrastAccent() : color;
+    }
+
     private GradientDrawable shape(int color, int radius, int stroke) {
-        GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(radius);
-        if (stroke != 0) d.setStroke(1, stroke); return d;
+        GradientDrawable d = new GradientDrawable(); d.setColor(uiFill(color)); d.setCornerRadius(radius);
+        if (stroke != 0) d.setStroke(1, uiFill(stroke)); return d;
     }
     private TextView label(String s, int size, int color, boolean bold) {
-        TextView t = new TextView(this); t.setText(s); t.setTextSize(size); t.setTextColor(color);
+        TextView t = new TextView(this); t.setText(s); t.setTextSize(size); t.setTextColor(uiText(color));
         if (bold) t.setTypeface(Typeface.DEFAULT, Typeface.BOLD); return t;
     }
     private ImageView createEditIcon(){
@@ -383,7 +449,7 @@ public class MainActivity extends Activity {
         TextView fieldTitle=label(title,14,Color.rgb(46,66,56),true);
         fieldTitle.setPadding(dp(3),0,dp(3),dp(7)); group.addView(fieldTitle);
         EditText field=new EditText(this); field.setSingleLine(true); field.setTextSize(16);
-        field.setTextColor(Color.rgb(34,48,41)); field.setHint(hint); field.setHintTextColor(Color.rgb(145,157,150));
+        field.setTextColor(uiText(Color.rgb(34,48,41))); field.setHint(hint); field.setHintTextColor(uiText(Color.rgb(145,157,150)));
         field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         field.setPadding(dp(16),dp(13),dp(16),dp(13)); field.setBackground(shape(Color.WHITE,dp(16),Color.rgb(218,229,221)));
         if(value!=null && !value.isEmpty()) field.setText(value);
@@ -394,7 +460,7 @@ public class MainActivity extends Activity {
 
     private void showProfileSetup(){
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(244,248,245)); root.setPadding(dp(20),dp(18),dp(20),dp(18));
+        root.setBackgroundColor(uiFill(Color.rgb(244,248,245))); root.setPadding(dp(20),dp(18),dp(20),dp(18));
         applySafeWindowInsets(root,20,18,18);
 
         LinearLayout brand=new LinearLayout(this); brand.setOrientation(LinearLayout.HORIZONTAL);
@@ -424,6 +490,9 @@ public class MainActivity extends Activity {
         EditText mandal=addProfileField(form,"పనిచేసే మండలం పేరు","మండలం పేరు నమోదు చేయండి",prefs.getString(PROFILE_MANDAL,""));
         EditText district=addProfileField(form,"పనిచేసే జిల్లా పేరు","జిల్లా పేరు నమోదు చేయండి",prefs.getString(PROFILE_DISTRICT,""));
 
+        EditText lgd=addProfileField(form,"LGD Code","Enter Gram Panchayat LGD code",prefs.getString(PROFILE_LGD,""));
+        lgd.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+
         TextView submit=label("సమర్పించండి",17,Color.WHITE,true); submit.setGravity(Gravity.CENTER);
         submit.setBackground(shape(Color.rgb(24,105,76),dp(17),0)); submit.setPadding(dp(16),dp(15),dp(16),dp(15));
         submit.setElevation(dp(2)); form.addView(submit,new LinearLayout.LayoutParams(-1,dp(54)));
@@ -441,7 +510,8 @@ public class MainActivity extends Activity {
             if(mandalName.isEmpty()){ mandal.setError("మండలం పేరు నమోదు చేయండి"); mandal.requestFocus(); return; }
             if(districtName.isEmpty()){ district.setError("జిల్లా పేరు నమోదు చేయండి"); district.requestFocus(); return; }
             boolean saved=prefs.edit().putString(PROFILE_SECRETARY,secretaryName).putString(PROFILE_VILLAGE,villageName)
-                    .putString(PROFILE_MANDAL,mandalName).putString(PROFILE_DISTRICT,districtName).commit();
+                    .putString(PROFILE_MANDAL,mandalName).putString(PROFILE_DISTRICT,districtName)
+                    .putString(PROFILE_LGD,lgd.getText().toString().trim()).commit();
             if(!saved){ Toast.makeText(this,"వివరాలు సేవ్ కాలేదు. మళ్లీ ప్రయత్నించండి.",Toast.LENGTH_LONG).show(); return; }
             ((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(submit.getWindowToken(),0);
             continueAfterProfile();
@@ -456,7 +526,7 @@ public class MainActivity extends Activity {
     private void showExcelSetup(){
         excelSetupRequired=true;
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER_HORIZONTAL); root.setBackgroundColor(Color.rgb(244,248,245));
+        root.setGravity(Gravity.CENTER_HORIZONTAL); root.setBackgroundColor(uiFill(Color.rgb(244,248,245)));
         root.setPadding(dp(22),dp(20),dp(22),dp(20)); applySafeWindowInsets(root,22,20,20);
 
         LinearLayout brand=new LinearLayout(this); brand.setOrientation(LinearLayout.HORIZONTAL);
@@ -538,7 +608,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildScreen() {
-        LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Color.rgb(248,249,250));
+        LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(uiFill(Color.rgb(248,249,250)));
         applySafeWindowInsets(root,0,4,8);
         addProfileBanner(root);
         LinearLayout toolbar = new LinearLayout(this); toolbar.setGravity(Gravity.CENTER_VERTICAL); toolbar.setPadding(dp(14),dp(12),dp(14),dp(12));
@@ -546,7 +616,7 @@ public class MainActivity extends Activity {
         toolbar.addView(menu,new LinearLayout.LayoutParams(dp(46),dp(46)));
         LinearLayout searchBox = new LinearLayout(this); searchBox.setGravity(Gravity.CENTER_VERTICAL); searchBox.setPadding(dp(14),0,dp(6),0); searchBox.setBackground(shape(Color.WHITE,dp(16),Color.rgb(224,229,226)));
         LinearLayout.LayoutParams searchBoxParams = new LinearLayout.LayoutParams(0,-2,1); searchBoxParams.leftMargin=dp(10); toolbar.addView(searchBox,searchBoxParams);
-        search = new EditText(this); search.setSingleLine(true); search.setTextSize(16); search.setHint("Search name, number or any word"); search.setHintTextColor(Color.rgb(145,151,148)); search.setBackgroundColor(Color.TRANSPARENT); search.setPadding(0,dp(14),0,dp(14)); search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        search = new EditText(this); search.setSingleLine(true); search.setTextSize(16); search.setHint("Search name, number or any word"); search.setHintTextColor(uiText(Color.rgb(145,151,148))); search.setBackgroundColor(Color.TRANSPARENT); search.setPadding(0,dp(14),0,dp(14)); search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         searchBox.addView(search,new LinearLayout.LayoutParams(0,-2,1));
         TextView go = label("⌕",28,Color.WHITE,true); go.setGravity(Gravity.CENTER); go.setBackground(shape(Color.rgb(24,105,76),dp(12),0));
         searchBox.addView(go,new LinearLayout.LayoutParams(dp(44),dp(44)));
@@ -557,7 +627,7 @@ public class MainActivity extends Activity {
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         TextView footer=label("Copyright © Designed by D Praveen Kumar, Mobile Number 990859 5543",12,Color.rgb(91,108,99),false);
         footer.setGravity(Gravity.CENTER); footer.setPadding(dp(12),dp(9),dp(12),dp(9));
-        footer.setBackgroundColor(Color.WHITE); footer.setMinimumHeight(dp(42));
+        footer.setBackgroundColor(uiFill(Color.WHITE)); footer.setMinimumHeight(dp(42));
         root.addView(footer,new LinearLayout.LayoutParams(-1,-2));
         mainScreenView = root;
         currentScreenView = root;
@@ -599,6 +669,12 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (reportBack != null) {
+            Runnable back = reportBack;
+            reportBack = null;
+            back.run();
+            return;
+        }
         if (isMenuScreenOpen() && openMenuSection != null) {
             showMenu();
             return;
@@ -672,13 +748,15 @@ public class MainActivity extends Activity {
     }
 
     private void showMenu(MenuSection section) {
+        stopTlrSync();
+        reportBack = null;
         openMenuSection = section;
         menuExcelStatusCard = null;
         menuExcelStatus = null;
         menuExcelProgress = null;
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(Color.rgb(248,249,250));
+        page.setBackgroundColor(uiFill(Color.rgb(248,249,250)));
         applySafeWindowInsets(page,0,4,8);
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -699,11 +777,14 @@ public class MainActivity extends Activity {
         panel.setPadding(dp(18), dp(8), dp(18), dp(18));
 
         if (section == null) {
-            for (MenuSection entry : MenuSection.values()) addMenuTile(panel, entry);
-            addMenuItem(panel, "✎  కార్యదర్శి వివరాలు మార్చండి", () -> {
+            for (MenuSection entry : MenuSection.values()) {
+                if (entry != MenuSection.SETTINGS) addMenuTile(panel, entry);
+            }
+            styleMenuBox(addMenuItem(panel, "✎  కార్యదర్శి వివరాలు మార్చండి", () -> {
                 returnToMainScreen();
                 showProfileSetup();
-            });
+            }));
+            addMenuTile(panel, MenuSection.SETTINGS);
         } else {
             switch (section) {
                 case DATA_SOURCE: addDataSourceMenu(panel); break;
@@ -711,6 +792,9 @@ public class MainActivity extends Activity {
                 case REPORTS: addReportsMenu(panel); break;
                 case EXCEL_FILES: addExcelFilesMenu(panel); break;
                 case FIREBASE: addFirebaseMenu(panel); break;
+                case SETTINGS: addSettingsMenu(panel); break;
+                case ERROR_REPORT: addErrorReportMenu(panel); break;
+                case TLR: addTlrReport(panel); break;
             }
         }
 
@@ -719,6 +803,611 @@ public class MainActivity extends Activity {
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         menuScreenView = page;
         showFullScreenPage(page, null);
+        if (section == MenuSection.TLR) syncTlr(panel);
+    }
+
+    private static final class ReportData {
+        final String title;
+        final List<String> headers;
+        final List<List<String>> rows = new ArrayList<>();
+
+        ReportData(String title, String... headers) {
+            this.title = title;
+            this.headers = Arrays.asList(headers);
+        }
+
+        void add(String... cells) {
+            rows.add(Arrays.asList(cells));
+        }
+    }
+
+    private void addTlrReport(LinearLayout panel) {
+        addMenuItem(panel, "Sync Now", () -> syncTlr(panel));
+        addMenuItem(panel, "Open Official Dashboard", this::openTlrDashboard);
+        addMenuItem(panel, "Use Official Report Link", () -> {
+            EditText field = new EditText(this);
+            field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+            field.setHint("https://epanchayat.telangana.gov.in/…");
+            new AlertDialog.Builder(this).setTitle("Official TLR report link").setView(field)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Verify and sync", (dialog, which) -> {
+                        String url = field.getText().toString().trim();
+                        if (TlrSource.official(url)) {
+                            tlrCandidate = url;
+                            syncTlr(panel);
+                        } else {
+                            Toast.makeText(this, "Enter an official Telangana e-Panchayat HTTPS link.", Toast.LENGTH_LONG).show();
+                        }
+                    }).show();
+        });
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(content);
+        showCachedTlr(content, tlrProfile(), "");
+    }
+
+    private void openTlrDashboard() {
+        android.webkit.WebView dashboard = new android.webkit.WebView(this);
+        dashboard.getSettings().setJavaScriptEnabled(true);
+        dashboard.getSettings().setDomStorageEnabled(true);
+        dashboard.getSettings().setAllowFileAccess(false);
+        dashboard.getSettings().setAllowContentAccess(false);
+        dashboard.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view,
+                    android.webkit.WebResourceRequest request) {
+                return request.isForMainFrame() && !TlrSource.official(request.getUrl().toString());
+            }
+        });
+        new AlertDialog.Builder(this).setTitle("Telangana e-Panchayat").setView(dashboard)
+                .setNegativeButton("Close", null)
+                .setOnDismissListener(dialog -> dashboard.destroy()).show();
+        dashboard.loadUrl(TlrSource.PORTAL);
+    }
+
+    private String tlrProfile() {
+        return prefs.getString(PROFILE_DISTRICT,"").trim() + "|"
+                + prefs.getString(PROFILE_MANDAL,"").trim() + "|"
+                + prefs.getString(PROFILE_VILLAGE,"").trim() + "|"
+                + prefs.getString(PROFILE_LGD,"").trim();
+    }
+
+    private void stopTlrSync() {
+        if (tlrSource == null) return;
+        tlrSource.cancel();
+        tlrSource = null;
+    }
+
+    private void syncTlr(LinearLayout panel) {
+        stopTlrSync();
+        LinearLayout content = (LinearLayout) panel.getChildAt(panel.getChildCount() - 1);
+        String profile = tlrProfile();
+        String[] fields = profile.split(Pattern.quote("|"), -1);
+        if (fields.length != 4 || fields[0].isEmpty() || fields[1].isEmpty() || fields[2].isEmpty()
+                || !fields[3].matches("[0-9]+")) {
+            showCachedTlr(content, profile, "Enter District, Mandal, Gram Panchayat, and LGD Code in your profile.");
+            return;
+        }
+        showCachedTlr(content, profile, "Verifying the official TLR report…");
+        String url = tlrCandidate;
+        tlrCandidate = "";
+        if (url.isEmpty() && profile.equals(prefs.getString("tlr_profile", ""))) {
+            url = prefs.getString("tlr_url", "");
+        }
+        View page = currentScreenView;
+        tlrSource = new TlrSource(this, fields[0], fields[1], fields[2], fields[3], (table, message) -> {
+            tlrSource = null;
+            if (isFinishing() || isDestroyed() || page != currentScreenView || !profile.equals(tlrProfile())) return;
+            if (table == null) {
+                showCachedTlr(content, profile, message);
+                return;
+            }
+            String date = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date());
+            try {
+                table.put("date", date);
+                prefs.edit().putString("tlr_profile", profile).putString("tlr_url", table.getString("url"))
+                        .putString("tlr_report", table.toString()).apply();
+                showCachedTlr(content, profile, "Verified and synced");
+                saveTlrLocally(tlrData(table));
+            } catch (org.json.JSONException malformed) {
+                showCachedTlr(content, profile, "Could not save the verified report.");
+            }
+        });
+        tlrSource.start(url);
+    }
+
+    private void showCachedTlr(LinearLayout content, String profile, String message) {
+        content.removeAllViews();
+        if (!message.isEmpty()) content.addView(label(message, 15, 0xff34483b, true));
+        if (!profile.equals(prefs.getString("tlr_profile", ""))) return;
+        try {
+            ReportData report = tlrData(new JSONObject(prefs.getString("tlr_report", "")));
+            content.addView(label(report.title + " · " + report.rows.size() + " records", 16, 0xff194b34, true));
+            content.addView(exportButtons(report));
+            HorizontalScrollView scroll = new HorizontalScrollView(this);
+            TableLayout grid = new TableLayout(this);
+            grid.addView(tlrTableRow(report.headers, true));
+            for (List<String> row : report.rows) grid.addView(tlrTableRow(row, false));
+            scroll.addView(grid);
+            content.addView(scroll);
+        } catch (org.json.JSONException malformed) {
+            content.addView(label("The saved TLR report could not be read.", 15, 0xff34483b, false));
+        }
+    }
+
+    private TableRow tlrTableRow(List<String> values, boolean heading) {
+        TableRow row = new TableRow(this);
+        if (heading) row.setBackground(menuBoxBackground());
+        for (String value : values) {
+            TextView cell = label(value, 14, 0xff23362a, heading);
+            cell.setMaxWidth(dp(270));
+            cell.setPadding(dp(10), dp(7), dp(10), dp(7));
+            row.addView(cell);
+        }
+        return row;
+    }
+
+    private ReportData tlrData(JSONObject json) throws org.json.JSONException {
+        JSONArray headers = json.getJSONArray("headers");
+        String[] names = new String[headers.length()];
+        for (int i = 0; i < names.length; i++) names[i] = headers.getString(i);
+        ReportData report = new ReportData("TLR " + json.getString("date"), names);
+        JSONArray rows = json.getJSONArray("rows");
+        for (int i = 0; i < rows.length(); i++) {
+            JSONArray row = rows.getJSONArray(i);
+            String[] cells = new String[names.length];
+            for (int j = 0; j < cells.length; j++) cells[j] = row.optString(j);
+            report.add(cells);
+        }
+        return report;
+    }
+
+    private void saveTlrLocally(ReportData report) {
+        new Thread(() -> {
+            File directory = new File(getFilesDir(), "tlr");
+            if (!directory.isDirectory() && !directory.mkdirs()) return;
+            File target = new File(directory, report.title.replace(' ', '_') + ".xlsx");
+            android.util.AtomicFile file = new android.util.AtomicFile(target);
+            FileOutputStream output = null;
+            try {
+                output = file.startWrite();
+                final FileOutputStream opened = output;
+                OutputStream stream = new java.io.FilterOutputStream(opened) {
+                    @Override public void close() throws IOException { flush(); }
+                };
+                ReportExport.excel(stream, report.title, report.headers, report.rows);
+                file.finishWrite(output);
+            } catch (IOException failure) {
+                if (output != null) file.failWrite(output);
+                runOnUiThread(() -> Toast.makeText(this, "TLR synced, but the Excel copy could not be saved.",
+                        Toast.LENGTH_LONG).show());
+            }
+        }, "tlr-excel-save").start();
+    }
+
+    private void addErrorReportMenu(LinearLayout panel) {
+        styleMenuBox(addMenuItem(panel, "Local Excel files", () -> {
+            ArrayList<SearchHit> records = new ArrayList<>();
+            for (Book book : books) {
+                if (!book.firestore) collectErrorRecords(book, records);
+            }
+            showErrorReports("Local Excel files", records);
+        }));
+        styleMenuBox(addMenuItem(panel, "Firebase Firestore", this::loadCloudErrorReports));
+        if (!books.isEmpty()) addMenuItem(panel, "Set Excel Demand Types", this::configureExcelDemandTypes);
+    }
+
+    private void configureExcelDemandTypes() {
+        List<Book> local = new ArrayList<>();
+        for (Book book : books) if (!book.firestore) local.add(book);
+        String[] names = new String[local.size()];
+        for (int i = 0; i < local.size(); i++) {
+            Book book = local.get(i);
+            String type = prefs.getString("excel_demand_type:" + book.file, "Automatic");
+            names[i] = book.name + " · " + type;
+        }
+        new AlertDialog.Builder(this).setTitle("Excel Demand Types").setItems(names, (dialog, which) -> {
+            Book book = local.get(which);
+            String[] types = {"Automatic", "Online", "Offline"};
+            new AlertDialog.Builder(this).setTitle(book.name).setItems(types, (selection, index) ->
+                    prefs.edit().putString("excel_demand_type:" + book.file, types[index]).apply()).show();
+        }).setNegativeButton("Close", null).show();
+    }
+
+    private void collectErrorRecords(Book book, ArrayList<SearchHit> records) {
+        for (int i = 0; i < book.rows.length(); i++) {
+            JSONObject record = book.rows.optJSONObject(i);
+            if (record != null) records.add(new SearchHit(record, book));
+        }
+    }
+
+    private void loadCloudErrorReports() {
+        if (!firebaseConfigured || firebaseAuth == null || cloudDb == null) {
+            showFirebaseSetupMessage();
+            return;
+        }
+        if (firebaseAuth.getCurrentUser() == null) {
+            showCloudLoginDialog();
+            return;
+        }
+        View menu = currentScreenView;
+        String collection = firestoreRecordsPath();
+        Toast.makeText(this, "Loading Firestore reports…", Toast.LENGTH_SHORT).show();
+        cloudDb.collection(collection).get().addOnSuccessListener(snapshot -> {
+            if (isFinishing() || isDestroyed() || currentScreenView != menu) return;
+            ArrayList<SearchHit> records = new ArrayList<>();
+            Book book = createFirestoreReportBook(new ArrayList<>(snapshot.getDocuments()), "All");
+            collectErrorRecords(book, records);
+            showErrorReports("Firebase Firestore", records);
+        }).addOnFailureListener(error -> {
+            if (!isFinishing() && !isDestroyed()) Toast.makeText(this,
+                    "Could not read Firestore records.", Toast.LENGTH_LONG).show();
+        });
+    }
+
+    private void showErrorReports(String source, ArrayList<SearchHit> records) {
+        LinearLayout panel = openReportPage("Error Report · " + source, () -> showMenu(MenuSection.ERROR_REPORT));
+        Map<String, List<SearchHit>> online = new LinkedHashMap<>();
+        Map<String, List<SearchHit>> offline = new LinkedHashMap<>();
+        for (SearchHit hit : records) {
+            String house = normalizeHouseNumber(houseNumber(hit.record));
+            String owner = ownerKey(hit.record);
+            if (house.isEmpty() || owner.isEmpty()) continue;
+            Map<String, List<SearchHit>> side = "Offline".equals(demandType(hit.book, hit.record)) ? offline : online;
+            side.computeIfAbsent(house + "|" + owner, key -> new ArrayList<>()).add(hit);
+        }
+        for (boolean byHouse : new boolean[]{true, false}) {
+            String title = byHouse ? "Double House Number" : "Same Name · Different House Numbers";
+            LinearLayout category = new LinearLayout(this);
+            category.setOrientation(LinearLayout.VERTICAL);
+            category.setPadding(dp(10), dp(10), dp(10), dp(10));
+            category.setBackground(menuBoxBackground());
+            LinearLayout.LayoutParams categoryParams = new LinearLayout.LayoutParams(-1, -2);
+            categoryParams.bottomMargin = dp(8);
+            panel.addView(category, categoryParams);
+            category.addView(label(title, 17, 0xff194b34, true));
+            for (String type : Arrays.asList("Online", "Offline")) {
+                Map<String, List<SearchHit>> groups = new LinkedHashMap<>();
+                for (SearchHit hit : records) {
+                    if (!type.equals(demandType(hit.book, hit.record))) continue;
+                    String key = byHouse ? normalizeHouseNumber(houseNumber(hit.record)) : ownerKey(hit.record);
+                    if (!key.isEmpty()) groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(hit);
+                }
+                groups.values().removeIf(group -> group.size() < 2 || (!byHouse && distinctHouseCount(group) < 2));
+                ReportData report = new ReportData(title + " · " + type + " Demand · " + source,
+                        "Group", "Serial No.", "House No.", "Owner Name", "House Tax", "Source");
+                for (List<SearchHit> group : groups.values()) {
+                    String groupLabel = byHouse ? houseNumber(group.get(0).record) : ownerName(group.get(0).record);
+                    for (SearchHit hit : group) {
+                        JSONObject record = hit.record;
+                        report.add(groupLabel, serialNumber(record), houseNumber(record), ownerName(record),
+                                houseTax(record), recordSourceText(hit.book, record));
+                    }
+                }
+                addReportLink(category, type + " Demand · " + groups.size() + " groups · " + report.rows.size() + " records",
+                        report, () -> showErrorReports(source, records));
+            }
+        }
+        ReportData onlineHigh = comparisonReport("Online Demand High", source);
+        ReportData offlineHigh = comparisonReport("Offline Demand High", source);
+        int ambiguous = 0;
+        for (Map.Entry<String, List<SearchHit>> entry : online.entrySet()) {
+            List<SearchHit> other = offline.get(entry.getKey());
+            if (other == null) continue;
+            if (entry.getValue().size() != 1 || other.size() != 1) {
+                ambiguous++;
+                continue;
+            }
+            JSONObject onlineRecord = entry.getValue().get(0).record;
+            JSONObject offlineRecord = other.get(0).record;
+            java.math.BigDecimal onlineTax = comparableTax(onlineRecord);
+            java.math.BigDecimal offlineTax = comparableTax(offlineRecord);
+            if (onlineTax == null || offlineTax == null) continue;
+            int difference = onlineTax.compareTo(offlineTax);
+            if (difference == 0) continue;
+            ReportData target = difference > 0 ? onlineHigh : offlineHigh;
+            target.add(houseNumber(onlineRecord), ownerName(onlineRecord), serialNumber(onlineRecord),
+                    serialNumber(offlineRecord), onlineTax.toPlainString(), offlineTax.toPlainString(),
+                    onlineTax.subtract(offlineTax).abs().toPlainString());
+        }
+        addReportLink(panel, "Online Demand High · " + onlineHigh.rows.size(), onlineHigh,
+                () -> showErrorReports(source, records));
+        addReportLink(panel, "Offline Demand High · " + offlineHigh.rows.size(), offlineHigh,
+                () -> showErrorReports(source, records));
+        if (ambiguous > 0) panel.addView(label(ambiguous + " duplicate groups need review before tax comparison.",
+                14, 0xff444b47, false));
+    }
+
+    private int distinctHouseCount(List<SearchHit> group) {
+        Set<String> houses = new HashSet<>();
+        for (SearchHit hit : group) {
+            String house = normalizeHouseNumber(houseNumber(hit.record));
+            if (!house.isEmpty()) houses.add(house);
+        }
+        return houses.size();
+    }
+
+    private ReportData comparisonReport(String title, String source) {
+        return new ReportData(title + " · " + source, "House No.", "Owner Name", "Online Serial No.",
+                "Offline Serial No.", "Online House Tax", "Offline House Tax", "Difference");
+    }
+
+    private String serialNumber(JSONObject record) {
+        String value = recordField(record, "Serial Number", "Serial No", "S.No", "Sl No", "Sr No");
+        return value.isEmpty() ? record.optString("_row", "") : value;
+    }
+
+    private String houseTax(JSONObject record) {
+        return recordField(record, "House Tax", "House Tax Amount", "Property Tax");
+    }
+
+    private java.math.BigDecimal comparableTax(JSONObject record) {
+        try {
+            return new java.math.BigDecimal(houseTax(record).replaceAll("[,₹\\s]", ""));
+        } catch (NumberFormatException unavailable) {
+            return null;
+        }
+    }
+
+    private void addReportLink(LinearLayout panel, String caption, ReportData report, Runnable back) {
+        styleMenuBox(addMenuItem(panel, caption, () -> showReportData(report, back)));
+    }
+
+    private LinearLayout openReportPage(String title, Runnable back) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(uiFill(0xfff8f9fa));
+        applySafeWindowInsets(page, 0, 4, 8);
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(8));
+        TextView goBack = label("‹", 34, 0xff194b34, true);
+        goBack.setContentDescription("Back");
+        goBack.setGravity(Gravity.CENTER);
+        heading.addView(goBack, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        goBack.setOnClickListener(v -> onBackPressed());
+        heading.addView(label(title, 19, 0xff194b34, true), new LinearLayout.LayoutParams(0, -2, 1));
+        page.addView(heading);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(14), dp(8), dp(14), dp(14));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        showFullScreenPage(page, null);
+        reportBack = back;
+        return panel;
+    }
+
+    private void showReportData(ReportData report, Runnable back) {
+        LinearLayout panel = openReportPage(report.title, back);
+        panel.addView(exportButtons(report));
+        if (report.rows.isEmpty()) panel.addView(label("No matching records", 15, 0xff34483b, false));
+        String group = null;
+        for (List<String> row : report.rows) {
+            if ("Group".equals(report.headers.get(0)) && !row.get(0).equals(group)) {
+                group = row.get(0);
+                panel.addView(label(group, 17, 0xff194b34, true));
+            }
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            card.setBackground(shape(Color.WHITE, dp(12), 0xffdce9df));
+            for (int i = 0; i < row.size(); i++) {
+                card.addView(label(report.headers.get(i) + ": " + row.get(i), 14, 0xff23362a, i == 0));
+            }
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+            params.bottomMargin = dp(7);
+            panel.addView(card, params);
+        }
+    }
+
+    private ReportData makeDemandExport(String title, List<JSONObject> records) {
+        ReportData report = new ReportData(title, "Serial No.", "House No.", "Owner Name",
+                "House Tax", "Arrears", "Demand Total", "Amount Paid", "Receipt No.");
+        for (JSONObject record : records) {
+            report.add(serialNumber(record), houseNumber(record), ownerName(record), houseTax(record),
+                    recordField(record, "Arrears"), formatMoney(unpaidAmount(record)), reportAmount(record),
+                    recordField(record, "Receipt No.", "Receipt Number", "Receipt Book Number"));
+        }
+        return report;
+    }
+
+    private LinearLayout duplicateReportContent(ListView list, String demandType, boolean paidReport,
+            List<ArrayList<JSONObject>> groups) {
+        ArrayList<JSONObject> records = new ArrayList<>();
+        for (List<JSONObject> group : groups) records.addAll(group);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(exportButtons(makeDemandExport(
+                demandType + (paidReport ? " Paid" : " Unpaid") + " Duplicate Records", records)));
+        panel.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        return panel;
+    }
+
+    private LinearLayout exportButtons(ReportData report) {
+        LinearLayout actions = new LinearLayout(this);
+        actions.setPadding(dp(8), 0, dp(8), dp(8));
+        for (boolean pdf : new boolean[]{false, true}) {
+            Button button = new Button(this);
+            button.setText(pdf ? "↓ PDF" : "↓ Excel");
+            button.setOnClickListener(v -> chooseReportFile(report, pdf));
+            actions.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        return actions;
+    }
+
+    private void chooseReportFile(ReportData report, boolean pdf) {
+        Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
+        save.setType(pdf ? "application/pdf" : XLSX_MIME);
+        save.putExtra(Intent.EXTRA_TITLE, report.title.replaceAll("[^a-zA-Z0-9-]+", "_")
+                + (pdf ? ".pdf" : ".xlsx"));
+        pendingReportExport = report;
+        exportAsPdf = pdf;
+        try {
+            startActivityForResult(save, SAVE_REPORT);
+        } catch (android.content.ActivityNotFoundException error) {
+            pendingReportExport = null;
+            Toast.makeText(this, "No file picker is available.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void saveReport(Uri destination, ReportData report, boolean pdf) {
+        new Thread(() -> {
+            boolean saved;
+            try (OutputStream output = getContentResolver().openOutputStream(destination, "wt")) {
+                if (output == null) throw new IOException("No writable destination");
+                if (pdf) ReportExport.pdf(output, report.title, report.headers, report.rows);
+                else ReportExport.excel(output, report.title, report.headers, report.rows);
+                saved = true;
+            } catch (Exception failure) {
+                saved = false;
+            }
+            String status = saved ? "Report saved" : "Could not save report";
+            runOnUiThread(() -> Toast.makeText(this, status, Toast.LENGTH_LONG).show());
+        }, "report-export").start();
+    }
+
+    private void addSettingsMenu(LinearLayout panel) {
+        addMenuItem(panel, "About", this::showAbout);
+        addMenuItem(panel, "Check for Update", this::checkForUpdate);
+        Switch theme = new Switch(this);
+        theme.setText("Dark Theme");
+        theme.setTextOn("Yes");
+        theme.setTextOff("No");
+        theme.setShowText(true);
+        theme.setChecked(darkTheme);
+        theme.setPadding(dp(10), dp(12), dp(10), dp(12));
+        panel.addView(theme);
+        theme.setOnCheckedChangeListener((button, enabled) -> {
+            getSharedPreferences(APPEARANCE, MODE_PRIVATE).edit().putBoolean("dark", enabled).apply();
+            recreate();
+        });
+        LinearLayout colorRow = new LinearLayout(this);
+        colorRow.setGravity(Gravity.CENTER_VERTICAL);
+        colorRow.setPadding(dp(10), dp(8), dp(10), dp(8));
+        colorRow.addView(label("App Color", 16, 0xff23302a, true), new LinearLayout.LayoutParams(0, -2, 1));
+        TextView swatch = label("◉", 24, Color.WHITE, true);
+        swatch.setGravity(Gravity.CENTER);
+        swatch.setTextColor(Color.luminance(appColor) > .45f ? Color.BLACK : Color.WHITE);
+        swatch.setBackgroundColor(appColor);
+        colorRow.addView(swatch, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        colorRow.setContentDescription("App Color, open color picker");
+        colorRow.setOnClickListener(v -> showAppColorPicker());
+        panel.addView(colorRow);
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            addMenuItem(panel, "Enable Update Notifications", () ->
+                    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 4201));
+        }
+    }
+
+    private void showAppColorPicker() {
+        LinearLayout picker = new LinearLayout(this);
+        picker.setOrientation(LinearLayout.VERTICAL);
+        picker.setPadding(dp(20), dp(12), dp(20), dp(12));
+        TextView preview = new TextView(this);
+        preview.setGravity(Gravity.CENTER);
+        picker.addView(preview, new LinearLayout.LayoutParams(-1, dp(52)));
+        SeekBar red = colorSlider(picker, "Red", Color.red(appColor));
+        SeekBar green = colorSlider(picker, "Green", Color.green(appColor));
+        SeekBar blue = colorSlider(picker, "Blue", Color.blue(appColor));
+        SeekBar.OnSeekBarChangeListener listener = new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                int color = Color.rgb(red.getProgress(), green.getProgress(), blue.getProgress());
+                preview.setBackgroundColor(color);
+                preview.setTextColor(Color.luminance(color) > .18f ? Color.BLACK : Color.WHITE);
+                preview.setText(String.format(Locale.ROOT, "#%06X", color & 0xffffff));
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        };
+        red.setOnSeekBarChangeListener(listener);
+        green.setOnSeekBarChangeListener(listener);
+        blue.setOnSeekBarChangeListener(listener);
+        listener.onProgressChanged(red, red.getProgress(), false);
+        new AlertDialog.Builder(this).setTitle("App Color").setView(picker)
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Default", (dialog, which) -> saveAppColor(DEFAULT_APP_COLOR))
+                .setPositiveButton("Apply", (dialog, which) ->
+                        saveAppColor(Color.rgb(red.getProgress(), green.getProgress(), blue.getProgress())))
+                .show();
+    }
+
+    private SeekBar colorSlider(LinearLayout picker, String name, int value) {
+        picker.addView(label(name, 14, 0xff23302a, true));
+        SeekBar slider = new SeekBar(this);
+        slider.setContentDescription(name);
+        slider.setMax(255);
+        slider.setProgress(value);
+        picker.addView(slider);
+        return slider;
+    }
+
+    private void saveAppColor(int color) {
+        getSharedPreferences(APPEARANCE, MODE_PRIVATE).edit().putInt("color", color).apply();
+        recreate();
+    }
+
+    private void styleMenuBox(TextView label) {
+        label.setTextColor(darkTheme ? mixColor(appColor, Color.WHITE, .75f) : contrastAccent());
+        label.setBackground(menuBoxBackground());
+    }
+
+    private GradientDrawable menuBoxBackground() {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(mixColor(darkTheme ? 0xff181a1b : Color.WHITE, appColor, darkTheme ? .22f : .12f));
+        background.setStroke(dp(1), appColor);
+        background.setCornerRadius(dp(14));
+        return background;
+    }
+
+    private void showAbout() {
+        android.webkit.WebView readme = new android.webkit.WebView(this);
+        readme.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view,
+                    android.webkit.WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if ("https".equals(uri.getScheme())) openReleaseLink(uri.toString());
+                return true;
+            }
+        });
+        readme.loadUrl("file:///android_asset/about/index.html");
+        new AlertDialog.Builder(this).setTitle("About").setView(readme)
+                .setPositiveButton("Close", null)
+                .setOnDismissListener(dialog -> readme.destroy()).show();
+    }
+
+    private void checkForUpdate() {
+        ProgressBar progress = new ProgressBar(this);
+        AlertDialog checking = new AlertDialog.Builder(this)
+                .setTitle("Checking for updates").setView(progress)
+                .setNegativeButton("Cancel", null).show();
+        ReleaseUpdates.check(this, (release, failed) -> {
+            if (isFinishing() || isDestroyed() || !checking.isShowing()) return;
+            checking.dismiss();
+            AlertDialog.Builder result = new AlertDialog.Builder(this).setPositiveButton("OK", null);
+            if (failed) {
+                result.setTitle("Update check unavailable")
+                        .setMessage("Could not reach GitHub. Please try again.");
+            } else if (release == null) {
+                result.setTitle("You are up to date").setMessage("Installed version: " + ReleaseUpdates.installedVersion(this));
+            } else {
+                result.setTitle("You have an update")
+                        .setMessage("Installed version: " + ReleaseUpdates.installedVersion(this)
+                                + "\nLatest version: " + release.tag)
+                        .setNeutralButton("Open GitHub Release", (dialog, which) -> openReleaseLink(release.page));
+            }
+            result.show();
+        });
+    }
+
+    private void openReleaseLink(String page) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(page)));
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(this, "No browser is available.", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void addMenuTile(LinearLayout panel, MenuSection section) {
@@ -726,12 +1415,13 @@ public class MainActivity extends Activity {
         tile.setGravity(Gravity.CENTER_VERTICAL);
         tile.setMinimumHeight(dp(64));
         tile.setPadding(dp(16), dp(12), dp(16), dp(12));
-        tile.setBackground(shape(Color.WHITE, dp(14), Color.rgb(222, 233, 226)));
+        tile.setBackground(menuBoxBackground());
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = dp(9);
         panel.addView(tile, params);
 
         TextView title = label(section.title, 16, Color.rgb(25, 75, 52), true);
+        title.setTextColor(darkTheme ? mixColor(appColor, Color.WHITE, .75f) : contrastAccent());
         tile.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         TextView arrow = label("›", 25, Color.rgb(87, 119, 100), false);
         arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -1050,7 +1740,7 @@ public class MainActivity extends Activity {
     private LinearLayout createFirestoreDeletePage(String title, Runnable backAction) {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(Color.rgb(247,250,248));
+        page.setBackgroundColor(uiFill(Color.rgb(247,250,248)));
         applySafeWindowInsets(page,0,4,8);
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
@@ -1166,7 +1856,7 @@ public class MainActivity extends Activity {
 
         firestoreDeleteSelectAll = new CheckBox(this);
         firestoreDeleteSelectAll.setText("ఈ రకం Excel ఫైళ్లన్నింటినీ ఎంచుకోండి");
-        firestoreDeleteSelectAll.setTextColor(Color.rgb(35,70,51));
+        firestoreDeleteSelectAll.setTextColor(uiText(Color.rgb(35,70,51)));
         firestoreDeleteSelectAll.setPadding(dp(16),dp(3),dp(16),dp(3));
         page.addView(firestoreDeleteSelectAll);
         ScrollView scroll = new ScrollView(this);
@@ -1271,7 +1961,7 @@ public class MainActivity extends Activity {
         for (Map.Entry<String,Integer> entry : counts.entrySet()) {
             CheckBox checkbox=new CheckBox(this);
             checkbox.setText(entry.getKey()+"  ·  "+entry.getValue()+" రికార్డులు");
-            checkbox.setTextColor(Color.rgb(35,48,41));
+            checkbox.setTextColor(uiText(Color.rgb(35,48,41)));
             checkbox.setPadding(dp(10),dp(8),dp(10),dp(8));
             checkbox.setBackground(shape(Color.WHITE,dp(12),Color.rgb(225,232,226)));
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2); p.bottomMargin=dp(7);
@@ -1358,7 +2048,7 @@ public class MainActivity extends Activity {
         top.addView(searchField,new LinearLayout.LayoutParams(-1,dp(52)));
         CheckBox selectVisible=new CheckBox(this);
         selectVisible.setText("కనిపిస్తున్న రికార్డులన్నీ ఎంచుకోండి");
-        selectVisible.setTextColor(Color.rgb(35,70,51));
+        selectVisible.setTextColor(uiText(Color.rgb(35,70,51)));
         top.addView(selectVisible);
         page.addView(top);
         ScrollView scroll=new ScrollView(this);
@@ -1398,7 +2088,7 @@ public class MainActivity extends Activity {
                 String labelText=(sr.isEmpty()?"SR —":("SR "+sr))+"  ·  "+(house.isEmpty()?"H.No —":house)+"  ·  "+(owner.isEmpty()?"పేరు లేదు":owner)+"\n"+record.workbook+"  ·  Row "+record.row;
                 checkbox.setText(labelText);
                 checkbox.setTextSize(13);
-                checkbox.setTextColor(Color.rgb(36,49,41));
+                checkbox.setTextColor(uiText(Color.rgb(36,49,41)));
                 checkbox.setPadding(dp(10),dp(8),dp(10),dp(8));
                 checkbox.setBackground(shape(Color.WHITE,dp(12),Color.rgb(225,232,226)));
                 LinearLayout.LayoutParams rowParams=new LinearLayout.LayoutParams(-1,-2); rowParams.bottomMargin=dp(7);
@@ -1549,7 +2239,7 @@ public class MainActivity extends Activity {
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(Color.rgb(247, 250, 248));
+        page.setBackgroundColor(uiFill(Color.rgb(247, 250, 248)));
         applySafeWindowInsets(page,0,4,8);
 
         LinearLayout toolbar = new LinearLayout(this);
@@ -1582,7 +2272,7 @@ public class MainActivity extends Activity {
         firestoreImportSelectAll.setText("అన్ని Excel ఫైళ్లను ఎంచుకోండి");
         firestoreImportSelectAll.setEnabled(!books.isEmpty());
         firestoreImportSelectAll.setTextSize(15);
-        firestoreImportSelectAll.setTextColor(Color.rgb(30,75,53));
+        firestoreImportSelectAll.setTextColor(uiText(Color.rgb(30,75,53)));
         firestoreImportSelectAll.setTypeface(null, Typeface.BOLD);
         content.addView(firestoreImportSelectAll);
 
@@ -1599,7 +2289,7 @@ public class MainActivity extends Activity {
             choose.setButtonDrawable(android.R.drawable.btn_radio);
             choose.setText(book.name + "  ·  " + book.rows.length() + " రికార్డులు");
             choose.setTextSize(14);
-            choose.setTextColor(Color.rgb(35,48,41));
+            choose.setTextColor(uiText(Color.rgb(35,48,41)));
             card.addView(choose);
 
             TextView typeLabel = label("Firestore‌లో ఈ ఫైల్‌ను ఏ జాబితాగా గుర్తించాలి?", 12, Color.rgb(90,100,94), false);
@@ -1941,6 +2631,14 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
         super.onActivityResult(requestCode,resultCode,data);
+        if (requestCode == SAVE_REPORT) {
+            ReportData report = pendingReportExport;
+            pendingReportExport = null;
+            if (resultCode == RESULT_OK && data != null && data.getData() != null && report != null) {
+                saveReport(data.getData(), report, exportAsPdf);
+            }
+            return;
+        }
         if (requestCode == CREATE_FIRESTORE_REPORT && resultCode == RESULT_OK && data != null && data.getData() != null) {
             try (OutputStream out = getContentResolver().openOutputStream(data.getData(), "wt")) {
                 if (out == null) throw new IOException("Cannot write report file");
@@ -2604,8 +3302,17 @@ public class MainActivity extends Activity {
     }
 
     private String demandType(Book book, JSONObject record) {
+        if (!book.firestore && book.file != null) {
+            String selected = prefs.getString("excel_demand_type:" + book.file, "Automatic");
+            if (!"Automatic".equals(selected)) return selected;
+        }
         String type = record.optString("_demandType", "").trim();
-        if (type.isEmpty()) type = book.name.toLowerCase(Locale.ROOT).contains("offline") ? "Offline" : "Online";
+        if (type.isEmpty()) type = recordField(record, "Demand Type", "Demand Source");
+        if (type.isEmpty()) {
+            String name = book.name.toLowerCase(Locale.ROOT).replace(" ", "").replace("\u200c", "");
+            type = name.contains("offline") || name.contains("ఆఫ్‌లైన్".replace("\u200c", ""))
+                    || name.contains("ఆఫ్లైన్") ? "Offline" : "Online";
+        }
         if (type.toLowerCase(Locale.ROOT).contains("offline")) return "Offline";
         if (type.toLowerCase(Locale.ROOT).contains("online")) return "Online";
         return type;
@@ -2761,7 +3468,7 @@ public class MainActivity extends Activity {
     private void showDemandReport(boolean paidReport) {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(Color.rgb(248,249,250));
+        page.setBackgroundColor(uiFill(Color.rgb(248,249,250)));
         applySafeWindowInsets(page,0,4,8);
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
@@ -2950,7 +3657,7 @@ public class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setGravity(Gravity.CENTER);
-        page.setBackgroundColor(Color.rgb(248,249,250));
+        page.setBackgroundColor(uiFill(Color.rgb(248,249,250)));
         applySafeWindowInsets(page,0,4,8);
         TextView loading = label(demandType + " " + (paidReport ? "Paid" : "Unpaid") + " List సిద్ధం చేస్తున్నాం…",16,Color.rgb(45,70,55),true);
         loading.setGravity(Gravity.CENTER);
@@ -3005,7 +3712,7 @@ public class MainActivity extends Activity {
         list.setDivider(null);
         list.setDividerHeight(dp(8));
         list.setClipToPadding(false);
-        list.setBackgroundColor(Color.rgb(248,249,250));
+        list.setBackgroundColor(uiFill(Color.rgb(248,249,250)));
 
         int entryCount = 0;
         double totalAmount = 0;
@@ -3052,13 +3759,13 @@ public class MainActivity extends Activity {
                 return card;
             }
         });
-        dialog.setView(list).show();
+        dialog.setView(duplicateReportContent(list, demandType, paidReport, groups)).show();
     }
 
     private void showDemandReportScreen(boolean paidReport, String demandType, ArrayList<SearchHit> rows, double totalAmount, double recordedPaidTotal, Book reportBook, ArrayList<ArrayList<JSONObject>> duplicates) {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(Color.rgb(248,249,250));
+        page.setBackgroundColor(uiFill(Color.rgb(248,249,250)));
         applySafeWindowInsets(page,0,4,8);
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
@@ -3070,6 +3777,11 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0,-2,1);
         titleParams.leftMargin=dp(12); toolbar.addView(title,titleParams);
         page.addView(toolbar);
+        ArrayList<JSONObject> records = new ArrayList<>();
+        for (SearchHit hit : rows) records.add(hit.record);
+        page.addView(exportButtons(makeDemandExport(
+                demandType + (paidReport ? " Paid List" : " Unpaid List"), records)));
+
         back.setOnClickListener(v -> showDemandReport(paidReport));
 
         LinearLayout summaryBox = new LinearLayout(this);
@@ -3161,12 +3873,47 @@ public class MainActivity extends Activity {
             String key = house.isEmpty() ? "missing:" + i : "house:" + house;
             grouped.computeIfAbsent(key, ignored -> new ArrayList<>()).add(hit);
         }
-        ArrayList<SearchHit> ordered = new ArrayList<>(found.size());
-        for (ArrayList<SearchHit> group : grouped.values()) ordered.addAll(group);
-        for (int i = 0; i < ordered.size(); i++) {
-            final JSONObject r = ordered.get(i).record;
-            final Book book = ordered.get(i).book;
-            final int recordNumber=i+1;
+        int number = 0;
+        for (ArrayList<SearchHit> group : grouped.values()) {
+            LinearLayout section = results;
+            if (group.size() > 1) {
+                section = new LinearLayout(this);
+                section.setOrientation(LinearLayout.VERTICAL);
+                section.setPadding(dp(12), dp(12), dp(12), dp(4));
+                section.setBackground(menuBoxBackground());
+                LinearLayout.LayoutParams sectionParams = new LinearLayout.LayoutParams(-1, -2);
+                sectionParams.bottomMargin = dp(12);
+                results.addView(section, sectionParams);
+                section.addView(label("House No. " + houseNumber(group.get(0).record)
+                        + "  ·  " + group.size() + " Records", 19, 0xff194b34, true));
+                LinkedHashSet<String> owners = new LinkedHashSet<>();
+                for (SearchHit hit : group) owners.add(ownerKey(hit.record));
+                String message = owners.contains("") ? "Same house number · Owner name unavailable"
+                        : owners.size() == 1 ? "✓ House number and owner name match"
+                        : "Same house number · Different owner names";
+                TextView note = label(message, 14, 0xff194b34, true);
+                note.setPadding(0, dp(6), 0, dp(9));
+                section.addView(note);
+            }
+            for (SearchHit hit : group) renderSearchCard(section, hit, ++number);
+        }
+    }
+
+    private String houseNumber(JSONObject record) {
+        return recordField(record, "House Number", "House No", "H.No", "Door No");
+    }
+
+    private String ownerName(JSONObject record) {
+        return recordField(record, "Owner Name", "Name of Owner", "Property Owner Name", "Assessee Name", "Name");
+    }
+
+    private String ownerKey(JSONObject record) {
+        return ownerName(record).trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+    }
+
+    private void renderSearchCard(LinearLayout section, SearchHit hit, int recordNumber) {
+            final JSONObject r = hit.record;
+            final Book book = hit.book;
             LinearLayout card=new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL); card.setPadding(dp(15),dp(13),dp(15),dp(13));
             card.setClickable(true); card.setFocusable(true);
@@ -3175,6 +3922,20 @@ public class MainActivity extends Activity {
             cardHeading.setGravity(Gravity.CENTER_VERTICAL);
             TextView recordTitle=label("Record "+recordNumber,16,Color.rgb(20,95,67),true);
             cardHeading.addView(recordTitle,new LinearLayout.LayoutParams(0,-2,1));
+            String demand = demandType(book, r);
+            if ("Online".equalsIgnoreCase(demand) || "Offline".equalsIgnoreCase(demand)) {
+                boolean online = "Online".equalsIgnoreCase(demand);
+                TextView badge = new TextView(this);
+                badge.setTag("demand_type_badge");
+                badge.setText(online ? "Online Demand" : "Offline Demand");
+                badge.setTextColor(online ? Color.WHITE : 0xff2b2000);
+                badge.setPadding(dp(8), dp(4), dp(8), dp(4));
+                GradientDrawable background = new GradientDrawable();
+                background.setColor(online ? 0xff0566ca : 0xffffc329);
+                background.setCornerRadius(dp(8));
+                badge.setBackground(background);
+                cardHeading.addView(badge);
+            }
             ImageView tileEditIcon=createEditIcon();
             cardHeading.addView(tileEditIcon,new LinearLayout.LayoutParams(dp(38),dp(38)));
             card.addView(cardHeading);
@@ -3205,8 +3966,7 @@ public class MainActivity extends Activity {
             applyPaidTileColor(card,r);
             tileEditIcon.setOnClickListener(v->showNameEditDialog(book,r,recordNumber));
             card.setOnClickListener(v->showRecordDetails(book,r,recordNumber,card));
-            results.addView(card);
-        }
+            section.addView(card);
     }
 
     private List<String> headersForRecord(Book book,JSONObject record){
@@ -3232,7 +3992,7 @@ public class MainActivity extends Activity {
         TextView heading=label(title,14,Color.rgb(55,70,61),true);
         heading.setPadding(0,dp(9),0,dp(2)); parent.addView(heading);
         EditText input=new EditText(this); input.setSingleLine(true); input.setTextSize(16);
-        input.setTextColor(Color.rgb(34,48,41)); input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        input.setTextColor(uiText(Color.rgb(34,48,41))); input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         input.setPadding(dp(14),dp(10),dp(14),dp(10)); input.setBackground(shape(Color.WHITE,dp(14),Color.rgb(218,229,221)));
         input.setText(value); parent.addView(input,new LinearLayout.LayoutParams(-1,dp(52)));
         return input;
@@ -3295,7 +4055,10 @@ public class MainActivity extends Activity {
                 || "true".equalsIgnoreCase(value) || "1".equals(value);
     }
     private void setTileTextColor(View view,int color){
-        if(view instanceof TextView){ ((TextView)view).setTextColor(color); return; }
+        if (view instanceof TextView) {
+            if (!"demand_type_badge".equals(view.getTag())) ((TextView) view).setTextColor(uiText(color));
+            return;
+        }
         if(view instanceof android.view.ViewGroup){
             android.view.ViewGroup group=(android.view.ViewGroup)view;
             for(int i=0;i<group.getChildCount();i++) setTileTextColor(group.getChildAt(i),color);
@@ -3533,7 +4296,7 @@ public class MainActivity extends Activity {
     private void showRecordDetails(Book book, JSONObject record, int recordNumber, View resultCard) {
         LinearLayout page=new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(Color.rgb(248,249,250));
+        page.setBackgroundColor(uiFill(Color.rgb(248,249,250)));
         applySafeWindowInsets(page,0,4,8);
         LinearLayout pageToolbar=new LinearLayout(this);
         pageToolbar.setGravity(Gravity.CENTER_VERTICAL);
@@ -3569,7 +4332,7 @@ public class MainActivity extends Activity {
             heading.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
             data.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
             line.addView(heading); line.addView(data); rows.addView(line);
-            View divider=new View(this); divider.setBackgroundColor(Color.rgb(232,235,233));
+            View divider=new View(this); divider.setBackgroundColor(uiFill(Color.rgb(232,235,233)));
             rows.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
         }
         content.addView(rows,new LinearLayout.LayoutParams(-1,-2));
@@ -3649,7 +4412,7 @@ public class MainActivity extends Activity {
         mobileYes.setOnClickListener(v->mobileRow.setVisibility(View.VISIBLE));
         mobileNo.setOnClickListener(v->mobileRow.setVisibility(View.GONE));
 
-        View amountDivider=new View(this); amountDivider.setBackgroundColor(Color.rgb(226,234,228));
+        View amountDivider=new View(this); amountDivider.setBackgroundColor(uiFill(Color.rgb(226,234,228)));
         LinearLayout.LayoutParams amountDividerParams=new LinearLayout.LayoutParams(-1,dp(1));
         amountDividerParams.topMargin=dp(10); amountDividerParams.bottomMargin=dp(8); content.addView(amountDivider,amountDividerParams);
         TextView amountBreakdown=label("",14,Color.rgb(70,80,75),false);
@@ -4055,6 +4818,7 @@ public class MainActivity extends Activity {
         return value.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;");
     }
     @Override protected void onDestroy() {
+        stopTlrSync();
         stopFirestoreListener();
         super.onDestroy();
     }

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demand Register Gram Panchayat</title>
+<style>
+body { font: 16px/1.55 sans-serif; color: #20382e; margin: 18px; }
+a { color: #235b41; overflow-wrap: anywhere; }
+img { max-width: 100%; height: auto; }
+table { border-collapse: collapse; }
+td, th { padding: 6px; border: 1px solid #dce5df; text-align: left; }
+pre { overflow: auto; background: #f2f6f3; padding: 8px; }
+@media (prefers-color-scheme: dark) {
+  body { background: #181a1b; color: #eff4f0; }
+  a { color: #a4e0bf; }
+  td, th { border-color: #43534a; }
+  pre { background: #28332e; }
+}
+</style>
+<body>
+<h1 id="demand-register-gram-panchayat">Demand Register Gram Panchayat</h1>
+<p>Demand Register is an Android app for Gram Panchayat staff who maintain village demand registers. It helps staff find household records, record payments and receipts, and see which demands are still unpaid. Staff can work with Excel files on their phones or use Cloud Firestore to share a register across authorized devices.</p>
+<p><a href="https://sasydasari143-eng.github.io/demand-register/">Project website</a> · <a href="https://github.com/sasydasari143-eng/demand-register/releases/latest">Latest Android release</a></p>
+<p><img src="docs/images/profile-and-search.png" alt="Design preview of the Panchayat profile and household search" /></p>
+<p><em>Design previews show sample records and the Telugu-language interface.</em></p>
+<h2 id="what-staff-can-do">What staff can do</h2>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>How Demand Register helps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Look up a household</td>
+<td>Search local Excel workbooks or Firestore by owner name, house number, or part of a record value.</td>
+</tr>
+<tr>
+<td>Record a collection</td>
+<td>Enter paid status, receipt book number, amount paid, arrears, and mobile number. Matching household records can be updated across sources when signed in.</td>
+</tr>
+<tr>
+<td>Review collections and arrears</td>
+<td>Open paid and unpaid reports for online or offline demand. The paid report shows recorded collections and the demand total separately.</td>
+</tr>
+<tr>
+<td>Share a register</td>
+<td>Sign in to Firebase and import a phone-selected Excel workbook into Firestore as online or offline demand.</td>
+</tr>
+<tr>
+<td>Remove a cloud import</td>
+<td>Re-enter your Firebase credentials, select a workbook, and confirm permanent deletion. Matching online and offline rows and their change history are removed from Firestore. The original Excel file stays on the phone.</td>
+</tr>
+<tr>
+<td>Export cloud records</td>
+<td>Save a CSV file that can be opened in Excel or Google Sheets.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="app-previews">App previews</h2>
+<h3 id="firestore-search-and-staff-sign-in">Firestore search and staff sign-in</h3>
+<p><img src="docs/images/firestore-sign-in.png" alt="Design preview of Firestore search and staff sign-in" /></p>
+<h3 id="paid-and-unpaid-reports">Paid and unpaid reports</h3>
+<p><img src="docs/images/paid-and-unpaid-reports.png" alt="Design preview of the report menu and the paid and unpaid lists" /></p>
+<h2 id="getting-started">Getting started</h2>
+<ol>
+<li>Open the project in Android Studio and let Gradle sync. The app supports Android 7.0 and later.</li>
+<li>Open the app and sign in, create a Firebase account, or skip to work with local Excel files. Then enter the Panchayat secretary, village, mandal, and district.</li>
+<li>For local use, add an Excel workbook in <code>.xlsx</code> format. For shared use, configure Firebase, sign in, and open the Firestore import screen.</li>
+</ol>
+<p>To build a debug APK from this repository on Windows, run:</p>
+<pre><code class="language-powershell">.\gradlew.bat assembleDebug
+</code></pre>
+<p>The APK is generated at <code>app/build/outputs/apk/debug/app-debug.apk</code>.</p>
+<h2 id="configure-firebase-for-a-shared-register">Configure Firebase for a shared register</h2>
+<ol>
+<li>Register the Android package <code>com.example.demandregistersearch</code> in your Firebase project and put its <code>google-services.json</code> in <code>app/</code>.</li>
+<li>Enable Cloud Firestore and Firebase Authentication with Email/Password. New accounts access only their own data, under their Firebase user ID. If you have a legacy shared register, replace the example legacy account email in <code>firestore.rules</code> and the legacy account constant in <code>MainActivity.java</code> before deploying.</li>
+<li>Publish the Firestore rules and indexes from this repository to your Firebase project.</li>
+</ol>
+<pre><code class="language-sh">firebase deploy --only firestore:rules,firestore:indexes --project YOUR_FIREBASE_PROJECT_ID
+</code></pre>
+<p>Use the same Firebase account and the same village, mandal, and district spelling on every device that should share the register. If old cloud records do not appear in indexed search, re-import the workbook with the current app to populate its search data.</p>
+<h2 id="source-layout">Source layout</h2>
+<ul>
+<li><a href="https://github.com/sasydasari143-eng/demand-register/tree/main/app/src/main/">Android app source</a></li>
+<li><a href="https://github.com/sasydasari143-eng/demand-register/blob/main/firestore.rules">Firestore access rules</a></li>
+<li><a href="https://github.com/sasydasari143-eng/demand-register/blob/main/firestore.indexes.json">Firestore query indexes</a></li>
+<li><a href="https://github.com/sasydasari143-eng/demand-register/blob/main/app/build.gradle">Gradle build configuration</a></li>
+</ul>
+</body>
