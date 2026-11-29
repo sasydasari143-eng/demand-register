@@ -2633,7 +2633,7 @@ public class MainActivity extends Activity {
             if (record == null) continue;
             if (book.firestore && !matchesFirestoreDemandFilter(book,record)) continue;
             if (!recordMatches(record, book.headers, query)) continue;
-            String identity = recordIdentity(book, record);
+            String identity = demandType(book, record) + "|" + recordIdentity(book, record);
             String label = sourceLabel(book, record);
             SearchHit existing = combined.get(identity);
             if (existing == null) {
@@ -2740,7 +2740,7 @@ public class MainActivity extends Activity {
             LinkedHashMap<String, SearchHit> combined = new LinkedHashMap<>();
             for (SearchHit hit : firestoreSearchHits) {
                 if (!matchesFirestoreDemandFilter(hit.book, hit.record)) continue;
-                String identity = recordIdentity(hit.book, hit.record);
+                String identity = demandType(hit.book, hit.record) + "|" + recordIdentity(hit.book, hit.record);
                 hit.sourceLabel = sourceLabel(hit.book, hit.record);
                 combined.put(identity, hit);
             }
@@ -3154,9 +3154,18 @@ public class MainActivity extends Activity {
         if(found.isEmpty()){
             showEmptySearchMessage("No matching records found"); return;
         }
-        for(int i=0;i<found.size();i++){
-            final JSONObject r=found.get(i).record;
-            final Book book=found.get(i).book;
+        LinkedHashMap<String, ArrayList<SearchHit>> grouped = new LinkedHashMap<>();
+        for (int i = 0; i < found.size(); i++) {
+            SearchHit hit = found.get(i);
+            String house = normalizeHouseNumber(recordField(hit.record,"House Number","House No","H.No","Door No"));
+            String key = house.isEmpty() ? "missing:" + i : "house:" + house;
+            grouped.computeIfAbsent(key, ignored -> new ArrayList<>()).add(hit);
+        }
+        ArrayList<SearchHit> ordered = new ArrayList<>(found.size());
+        for (ArrayList<SearchHit> group : grouped.values()) ordered.addAll(group);
+        for (int i = 0; i < ordered.size(); i++) {
+            final JSONObject r = ordered.get(i).record;
+            final Book book = ordered.get(i).book;
             final int recordNumber=i+1;
             LinearLayout card=new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL); card.setPadding(dp(15),dp(13),dp(15),dp(13));
