@@ -67,7 +67,9 @@ public class MainActivity extends Activity {
     private static final int SAVE_REPORT = 4202;
     private static final String PROFILE_LGD = "profile_lgd";
     private TlrSource tlrSource;
-    private String tlrCandidate = "";
+    private EpmisSource epmisSource;
+    private android.webkit.WebView tlrTableView;
+    private android.webkit.WebView tlrDashboardView;
     private ReportData pendingReportExport;
     private boolean exportAsPdf;
     private Runnable reportBack;
@@ -131,6 +133,7 @@ public class MainActivity extends Activity {
         FIREBASE("ఫైర్‌బేస్ / ఫైర్‌స్టోర్"),
         ERROR_REPORT("Error Report"),
         TLR("Trade License TLR Report"),
+        EPMIS("EPMIS Report"),
         SETTINGS("Settings");
 
         final String title;
@@ -749,6 +752,8 @@ public class MainActivity extends Activity {
 
     private void showMenu(MenuSection section) {
         stopTlrSync();
+        stopEpmisSync();
+        destroyTlrViews();
         reportBack = null;
         openMenuSection = section;
         menuExcelStatusCard = null;
@@ -776,6 +781,7 @@ public class MainActivity extends Activity {
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(18), dp(8), dp(18), dp(18));
 
+        LinearLayout epmisContent = null;
         if (section == null) {
             for (MenuSection entry : MenuSection.values()) {
                 if (entry != MenuSection.SETTINGS) addMenuTile(panel, entry);
@@ -795,21 +801,29 @@ public class MainActivity extends Activity {
                 case SETTINGS: addSettingsMenu(panel); break;
                 case ERROR_REPORT: addErrorReportMenu(panel); break;
                 case TLR: addTlrReport(panel); break;
+                case EPMIS: epmisContent = addEpmisReport(panel); break;
             }
         }
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(panel);
-        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (section == MenuSection.TLR) {
+            page.addView(panel, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else {
+            ScrollView scroll = new ScrollView(this);
+            scroll.addView(panel);
+            page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        }
         menuScreenView = page;
         showFullScreenPage(page, null);
         if (section == MenuSection.TLR) syncTlr(panel);
+        if (epmisContent != null) syncEpmis(epmisContent);
     }
 
     private static final class ReportData {
         final String title;
         final List<String> headers;
         final List<List<String>> rows = new ArrayList<>();
+        boolean spreadsheetPdf;
+        boolean styledExcel;
 
         ReportData(String title, String... headers) {
             this.title = title;
@@ -821,47 +835,179 @@ public class MainActivity extends Activity {
         }
     }
 
+    private LinearLayout addEpmisReport(LinearLayout panel) {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        addMenuItem(panel, "Sync Now", () -> syncEpmis(content));
+        panel.addView(content);
+        return content;
+    }
+
+    private void stopEpmisSync() {
+        if (epmisSource != null) {
+            epmisSource.cancel();
+            epmisSource = null;
+        }
+    }
+
+    private void syncEpmis(LinearLayout content) {
+        stopEpmisSync();
+        content.removeAllViews();
+        String profile = tlrProfile();
+        String[] parts = profile.split(Pattern.quote("|"), -1);
+        TextView status = label("Loading official EPMIS report…", 15, 0xff34483b, true);
+        content.addView(status);
+        if (parts.length != 4 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()
+                || !parts[3].matches("[0-9]+")) {
+            status.setText("Enter District, Mandal, Gram Panchayat, and LGD Code in your profile.");
+            return;
+        }
+        View page = currentScreenView;
+        epmisSource = new EpmisSource(this, parts[0], parts[1], parts[2], parts[3], (report, message) -> {
+            epmisSource = null;
+            if (isFinishing() || isDestroyed() || page != currentScreenView || !profile.equals(tlrProfile())) return;
+            if (report == null) {
+                status.setText(message);
+                return;
+            }
+            status.setText(parts[0] + " · " + parts[1] + " · " + parts[2] + " · " + report.optString("year"));
+            ReportData export = new ReportData("EPMIS " + parts[2] + " " + report.optString("year"),
+                    "Report Field", "Value");
+            export.styledExcel = true;
+            Button excel = new Button(this);
+            excel.setText("↓ Export Excel");
+            excel.setOnClickListener(v -> chooseReportFile(export, false));
+            content.addView(excel);
+            addEpmisRow(content, "Report Field", "Value", true, false);
+            JSONArray headers = report.optJSONArray("headers");
+            JSONArray values = report.optJSONArray("values");
+            for (int i = 0; i < headers.length(); i++) {
+                String field = headers.optString(i);
+                String value = values.optString(i);
+                export.add(field, value);
+                addEpmisRow(content, field, value, false, i % 2 != 0);
+            }
+        });
+        epmisSource.start();
+    }
+
+    private void addEpmisRow(LinearLayout content, String key, String value, boolean title, boolean alternate) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        int band = title ? 0xff174b85 : darkTheme
+                ? (alternate ? 0xff1b3048 : 0xff17263a)
+                : (alternate ? 0xffedf5ff : 0xfff8fbff);
+        GradientDrawable card = new GradientDrawable();
+        card.setColor(band);
+        card.setCornerRadius(dp(8));
+        card.setStroke(dp(1), darkTheme ? 0xff365a7d : 0xffc4d9f1);
+        row.setBackground(card);
+        int fieldColor = title ? Color.WHITE : darkTheme ? 0xffb8d9ff : 0xff164a86;
+        int valueColor = title ? Color.WHITE : darkTheme ? 0xffe3eefb : 0xff233a54;
+        TextView field = label(key, 14, fieldColor, true);
+        TextView result = label(value, 14, valueColor, title);
+        field.setTextColor(fieldColor);
+        result.setTextColor(valueColor);
+        field.setPadding(dp(11), dp(10), dp(8), dp(10));
+        result.setPadding(dp(8), dp(10), dp(11), dp(10));
+        row.addView(field, new LinearLayout.LayoutParams(0, -2, 3));
+        row.addView(result, new LinearLayout.LayoutParams(0, -2, 2));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(4);
+        content.addView(row, params);
+    }
+
     private void addTlrReport(LinearLayout panel) {
         addMenuItem(panel, "Sync Now", () -> syncTlr(panel));
         addMenuItem(panel, "Open Official Dashboard", this::openTlrDashboard);
-        addMenuItem(panel, "Use Official Report Link", () -> {
-            EditText field = new EditText(this);
-            field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
-            field.setHint("https://epanchayat.telangana.gov.in/…");
-            new AlertDialog.Builder(this).setTitle("Official TLR report link").setView(field)
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Verify and sync", (dialog, which) -> {
-                        String url = field.getText().toString().trim();
-                        if (TlrSource.official(url)) {
-                            tlrCandidate = url;
-                            syncTlr(panel);
-                        } else {
-                            Toast.makeText(this, "Enter an official Telangana e-Panchayat HTTPS link.", Toast.LENGTH_LONG).show();
-                        }
-                    }).show();
-        });
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        panel.addView(content);
+        panel.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         showCachedTlr(content, tlrProfile(), "");
     }
 
     private void openTlrDashboard() {
-        android.webkit.WebView dashboard = new android.webkit.WebView(this);
+        final String home = "https://epanchayat.telangana.gov.in/cs";
+        LinearLayout panel = openReportPage("Official TLR Dashboard", () -> showMenu(MenuSection.TLR), false);
+        android.webkit.WebView dashboard = createTlrReader();
+        tlrDashboardView = dashboard;
         dashboard.getSettings().setJavaScriptEnabled(true);
         dashboard.getSettings().setDomStorageEnabled(true);
-        dashboard.getSettings().setAllowFileAccess(false);
-        dashboard.getSettings().setAllowContentAccess(false);
+        dashboard.setVisibility(View.INVISIBLE);
+        panel.addView(dashboard, new LinearLayout.LayoutParams(-1, 0, 1));
         dashboard.setWebViewClient(new android.webkit.WebViewClient() {
+            private boolean openingDashboard;
+
             @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view,
                     android.webkit.WebResourceRequest request) {
-                return request.isForMainFrame() && !TlrSource.official(request.getUrl().toString());
+                return request.isForMainFrame();
+            }
+
+            @Override public void onPageFinished(android.webkit.WebView view, String url) {
+                if (view != tlrDashboardView) return;
+                if (!openingDashboard && home.equals(url)) {
+                    openingDashboard = true;
+                    view.loadUrl(TlrSource.PORTAL, Collections.singletonMap("Referer", home));
+                } else if (TlrRoute.dashboard(url)) {
+                    view.evaluateJavascript("(function(){var style=document.createElement('style');"
+                            + "style.textContent='body *{pointer-events:none!important;user-select:none!important}';"
+                            + "document.head.appendChild(style);"
+                            + "document.addEventListener('click',e=>{e.preventDefault();e.stopImmediatePropagation()},true);"
+                            + "document.querySelectorAll('a,button,input,select,textarea,[tabindex]').forEach(e=>{"
+                            + "e.tabIndex=-1;if('disabled' in e)e.disabled=true;if(e.tagName==='A')e.removeAttribute('href');});})()",
+                            ignored -> {
+                                if (view == tlrDashboardView) view.setVisibility(View.VISIBLE);
+                            });
+                } else {
+                    dashboardUnavailable(view, panel);
+                }
+            }
+
+            @Override public void onReceivedError(android.webkit.WebView view,
+                    android.webkit.WebResourceRequest request, android.webkit.WebResourceError error) {
+                if (request.isForMainFrame()) dashboardUnavailable(view, panel);
             }
         });
-        new AlertDialog.Builder(this).setTitle("Telangana e-Panchayat").setView(dashboard)
-                .setNegativeButton("Close", null)
-                .setOnDismissListener(dialog -> dashboard.destroy()).show();
-        dashboard.loadUrl(TlrSource.PORTAL);
+        dashboard.loadUrl(home);
+    }
+
+    private void dashboardUnavailable(android.webkit.WebView view, LinearLayout panel) {
+        if (view != tlrDashboardView) return;
+        tlrDashboardView = null;
+        panel.removeView(view);
+        view.destroy();
+        panel.addView(label("The official dashboard could not be opened.", 15, 0xff34483b, false));
+    }
+
+    private android.webkit.WebView createTlrReader() {
+        android.webkit.WebView reader = new android.webkit.WebView(this);
+        reader.getSettings().setAllowFileAccess(false);
+        reader.getSettings().setAllowContentAccess(false);
+        reader.getSettings().setSupportZoom(true);
+        reader.getSettings().setBuiltInZoomControls(true);
+        reader.getSettings().setDisplayZoomControls(false);
+        reader.getSettings().setUseWideViewPort(true);
+        reader.getSettings().setLoadWithOverviewMode(true);
+        reader.setOnLongClickListener(v -> true);
+        return reader;
+    }
+
+    private void destroyTlrViews() {
+        if (tlrTableView != null) {
+            destroyTlrView(tlrTableView);
+            tlrTableView = null;
+        }
+        if (tlrDashboardView != null) {
+            destroyTlrView(tlrDashboardView);
+            tlrDashboardView = null;
+        }
+    }
+
+    private void destroyTlrView(android.webkit.WebView view) {
+        if (view.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) view.getParent()).removeView(view);
+        }
+        view.destroy();
     }
 
     private String tlrProfile() {
@@ -888,11 +1034,8 @@ public class MainActivity extends Activity {
             return;
         }
         showCachedTlr(content, profile, "Verifying the official TLR report…");
-        String url = tlrCandidate;
-        tlrCandidate = "";
-        if (url.isEmpty() && profile.equals(prefs.getString("tlr_profile", ""))) {
-            url = prefs.getString("tlr_url", "");
-        }
+        String url = profile.equals(prefs.getString("tlr_profile", ""))
+                ? prefs.getString("tlr_url", "") : "";
         View page = currentScreenView;
         tlrSource = new TlrSource(this, fields[0], fields[1], fields[2], fields[3], (table, message) -> {
             tlrSource = null;
@@ -916,6 +1059,10 @@ public class MainActivity extends Activity {
     }
 
     private void showCachedTlr(LinearLayout content, String profile, String message) {
+        if (tlrTableView != null) {
+            destroyTlrView(tlrTableView);
+            tlrTableView = null;
+        }
         content.removeAllViews();
         if (!message.isEmpty()) content.addView(label(message, 15, 0xff34483b, true));
         if (!profile.equals(prefs.getString("tlr_profile", ""))) return;
@@ -923,27 +1070,12 @@ public class MainActivity extends Activity {
             ReportData report = tlrData(new JSONObject(prefs.getString("tlr_report", "")));
             content.addView(label(report.title + " · " + report.rows.size() + " records", 16, 0xff194b34, true));
             content.addView(exportButtons(report));
-            HorizontalScrollView scroll = new HorizontalScrollView(this);
-            TableLayout grid = new TableLayout(this);
-            grid.addView(tlrTableRow(report.headers, true));
-            for (List<String> row : report.rows) grid.addView(tlrTableRow(row, false));
-            scroll.addView(grid);
-            content.addView(scroll);
+            tlrTableView = createTlrReader();
+            content.addView(tlrTableView, new LinearLayout.LayoutParams(-1, 0, 1));
+            tlrTableView.loadDataWithBaseURL(null, TlrTableHtml.render(report.headers, report.rows), "text/html", "UTF-8", null);
         } catch (org.json.JSONException malformed) {
             content.addView(label("The saved TLR report could not be read.", 15, 0xff34483b, false));
         }
-    }
-
-    private TableRow tlrTableRow(List<String> values, boolean heading) {
-        TableRow row = new TableRow(this);
-        if (heading) row.setBackground(menuBoxBackground());
-        for (String value : values) {
-            TextView cell = label(value, 14, 0xff23362a, heading);
-            cell.setMaxWidth(dp(270));
-            cell.setPadding(dp(10), dp(7), dp(10), dp(7));
-            row.addView(cell);
-        }
-        return row;
     }
 
     private ReportData tlrData(JSONObject json) throws org.json.JSONException {
@@ -951,6 +1083,7 @@ public class MainActivity extends Activity {
         String[] names = new String[headers.length()];
         for (int i = 0; i < names.length; i++) names[i] = headers.getString(i);
         ReportData report = new ReportData("TLR " + json.getString("date"), names);
+        report.spreadsheetPdf = true;
         JSONArray rows = json.getJSONArray("rows");
         for (int i = 0; i < rows.length(); i++) {
             JSONArray row = rows.getJSONArray(i);
@@ -984,16 +1117,49 @@ public class MainActivity extends Activity {
         }, "tlr-excel-save").start();
     }
 
+    private static final String ERROR_EXCEL = "Excel";
+    private static final String ERROR_FIRESTORE = "Firebase Cloud";
+
     private void addErrorReportMenu(LinearLayout panel) {
-        styleMenuBox(addMenuItem(panel, "Local Excel files", () -> {
-            ArrayList<SearchHit> records = new ArrayList<>();
-            for (Book book : books) {
-                if (!book.firestore) collectErrorRecords(book, records);
-            }
-            showErrorReports("Local Excel files", records);
-        }));
-        styleMenuBox(addMenuItem(panel, "Firebase Firestore", this::loadCloudErrorReports));
+        addErrorSourceSelector(panel, "");
         if (!books.isEmpty()) addMenuItem(panel, "Set Excel Demand Types", this::configureExcelDemandTypes);
+    }
+
+    private void addErrorSourceSelector(LinearLayout panel, String selectedSource) {
+        TextView heading = label("Report Source", 15, 0xff194b34, true);
+        panel.addView(heading);
+        RadioGroup sources = new RadioGroup(this);
+        sources.setOrientation(LinearLayout.HORIZONTAL);
+        sources.setPadding(0, 0, 0, dp(8));
+        RadioButton excel = new RadioButton(this);
+        excel.setId(View.generateViewId());
+        excel.setText(ERROR_EXCEL);
+        sources.addView(excel, new RadioGroup.LayoutParams(0, -2, 1));
+        RadioButton firestore = new RadioButton(this);
+        firestore.setId(View.generateViewId());
+        firestore.setText(ERROR_FIRESTORE);
+        sources.addView(firestore, new RadioGroup.LayoutParams(0, -2, 1));
+        panel.addView(sources);
+        if (ERROR_EXCEL.equals(selectedSource)) sources.check(excel.getId());
+        if (ERROR_FIRESTORE.equals(selectedSource)) sources.check(firestore.getId());
+
+        excel.setOnClickListener(v -> {
+            if (!ERROR_EXCEL.equals(selectedSource)) showExcelErrorReports();
+        });
+        firestore.setOnClickListener(v -> {
+            if (ERROR_FIRESTORE.equals(selectedSource) || !firestore.isEnabled()) return;
+            sources.check(ERROR_EXCEL.equals(selectedSource) ? excel.getId() : View.NO_ID);
+            firestore.setEnabled(false);
+            loadCloudErrorReports(() -> firestore.setEnabled(true));
+        });
+    }
+
+    private void showExcelErrorReports() {
+        ArrayList<SearchHit> records = new ArrayList<>();
+        for (Book book : books) {
+            if (!book.firestore) collectErrorRecords(book, records);
+        }
+        showErrorReports(ERROR_EXCEL, records);
     }
 
     private void configureExcelDemandTypes() {
@@ -1020,40 +1186,60 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void loadCloudErrorReports() {
+    private void loadCloudErrorReports(Runnable onComplete) {
         if (!firebaseConfigured || firebaseAuth == null || cloudDb == null) {
+            onComplete.run();
             showFirebaseSetupMessage();
             return;
         }
         if (firebaseAuth.getCurrentUser() == null) {
+            onComplete.run();
             showCloudLoginDialog();
             return;
         }
         View menu = currentScreenView;
         String collection = firestoreRecordsPath();
         Toast.makeText(this, "Loading Firestore reports…", Toast.LENGTH_SHORT).show();
-        cloudDb.collection(collection).get().addOnSuccessListener(snapshot -> {
+        cloudDb.collection(collection).get(com.google.firebase.firestore.Source.SERVER).addOnSuccessListener(snapshot -> {
+            onComplete.run();
             if (isFinishing() || isDestroyed() || currentScreenView != menu) return;
+            if (snapshot.isEmpty()) {
+                new AlertDialog.Builder(this).setTitle("No Firestore records")
+                        .setMessage("Firestore returned no records for this account and Panchayat. Check the signed-in account and the district, mandal, and Panchayat in your profile.")
+                        .setPositiveButton("OK", null).show();
+                return;
+            }
             ArrayList<SearchHit> records = new ArrayList<>();
-            Book book = createFirestoreReportBook(new ArrayList<>(snapshot.getDocuments()), "All");
+            Book book = createFirestoreReportBook(new ArrayList<>(snapshot.getDocuments()));
             collectErrorRecords(book, records);
-            showErrorReports("Firebase Firestore", records);
+            showErrorReports(ERROR_FIRESTORE, records);
         }).addOnFailureListener(error -> {
-            if (!isFinishing() && !isDestroyed()) Toast.makeText(this,
-                    "Could not read Firestore records.", Toast.LENGTH_LONG).show();
+            onComplete.run();
+            if (!isFinishing() && !isDestroyed() && currentScreenView == menu) {
+                new AlertDialog.Builder(this).setTitle("Firestore could not be read")
+                        .setMessage("Check your Internet connection and Firestore access, then try again.")
+                        .setPositiveButton("OK", null).show();
+            }
         });
     }
 
     private void showErrorReports(String source, ArrayList<SearchHit> records) {
         LinearLayout panel = openReportPage("Error Report · " + source, () -> showMenu(MenuSection.ERROR_REPORT));
-        Map<String, List<SearchHit>> online = new LinkedHashMap<>();
-        Map<String, List<SearchHit>> offline = new LinkedHashMap<>();
+        addErrorSourceSelector(panel, source);
+        DemandErrorReport<SearchHit> analysis = new DemandErrorReport<>();
         for (SearchHit hit : records) {
-            String house = normalizeHouseNumber(houseNumber(hit.record));
-            String owner = ownerKey(hit.record);
-            if (house.isEmpty() || owner.isEmpty()) continue;
-            Map<String, List<SearchHit>> side = "Offline".equals(demandType(hit.book, hit.record)) ? offline : online;
-            side.computeIfAbsent(house + "|" + owner, key -> new ArrayList<>()).add(hit);
+            analysis.add(demandType(hit.book, hit.record), new DemandErrorReport.Row<>(
+                    hit, houseNumber(hit.record), ownerName(hit.record), houseTax(hit.record)));
+        }
+        analysis.compare();
+        TextView overview = label("Records checked: " + records.size() + " · Online: " + analysis.online.count
+                + " · Offline: " + analysis.offline.count, 15, 0xff194b34, true);
+        panel.addView(overview);
+        overview.setPadding(0, 0, 0, dp(8));
+        if (analysis.missingHouse + analysis.missingOwner + analysis.missingTax + analysis.unknownType > 0) {
+            panel.addView(label("Missing or unreadable fields · House No.: " + analysis.missingHouse
+                    + " · Owner Name: " + analysis.missingOwner + " · House Tax: " + analysis.missingTax
+                    + " · Demand Type: " + analysis.unknownType, 13, 0xff34483b, false));
         }
         for (boolean byHouse : new boolean[]{true, false}) {
             String title = byHouse ? "Double House Number" : "Same Name · Different House Numbers";
@@ -1066,18 +1252,15 @@ public class MainActivity extends Activity {
             panel.addView(category, categoryParams);
             category.addView(label(title, 17, 0xff194b34, true));
             for (String type : Arrays.asList("Online", "Offline")) {
-                Map<String, List<SearchHit>> groups = new LinkedHashMap<>();
-                for (SearchHit hit : records) {
-                    if (!type.equals(demandType(hit.book, hit.record))) continue;
-                    String key = byHouse ? normalizeHouseNumber(houseNumber(hit.record)) : ownerKey(hit.record);
-                    if (!key.isEmpty()) groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(hit);
-                }
-                groups.values().removeIf(group -> group.size() < 2 || (!byHouse && distinctHouseCount(group) < 2));
+                DemandErrorReport.Side<SearchHit> side = "Online".equals(type) ? analysis.online : analysis.offline;
+                List<List<DemandErrorReport.Row<SearchHit>>> groups = side.groups(byHouse);
                 ReportData report = new ReportData(title + " · " + type + " Demand · " + source,
                         "Group", "Serial No.", "House No.", "Owner Name", "House Tax", "Source");
-                for (List<SearchHit> group : groups.values()) {
-                    String groupLabel = byHouse ? houseNumber(group.get(0).record) : ownerName(group.get(0).record);
-                    for (SearchHit hit : group) {
+                for (List<DemandErrorReport.Row<SearchHit>> group : groups) {
+                    JSONObject first = group.get(0).record.record;
+                    String groupLabel = byHouse ? houseNumber(first) : ownerName(first);
+                    for (DemandErrorReport.Row<SearchHit> row : group) {
+                        SearchHit hit = row.record;
                         JSONObject record = hit.record;
                         report.add(groupLabel, serialNumber(record), houseNumber(record), ownerName(record),
                                 houseTax(record), recordSourceText(hit.book, record));
@@ -1089,41 +1272,29 @@ public class MainActivity extends Activity {
         }
         ReportData onlineHigh = comparisonReport("Online Demand High", source);
         ReportData offlineHigh = comparisonReport("Offline Demand High", source);
-        int ambiguous = 0;
-        for (Map.Entry<String, List<SearchHit>> entry : online.entrySet()) {
-            List<SearchHit> other = offline.get(entry.getKey());
-            if (other == null) continue;
-            if (entry.getValue().size() != 1 || other.size() != 1) {
-                ambiguous++;
-                continue;
-            }
-            JSONObject onlineRecord = entry.getValue().get(0).record;
-            JSONObject offlineRecord = other.get(0).record;
-            java.math.BigDecimal onlineTax = comparableTax(onlineRecord);
-            java.math.BigDecimal offlineTax = comparableTax(offlineRecord);
-            if (onlineTax == null || offlineTax == null) continue;
-            int difference = onlineTax.compareTo(offlineTax);
-            if (difference == 0) continue;
-            ReportData target = difference > 0 ? onlineHigh : offlineHigh;
-            target.add(houseNumber(onlineRecord), ownerName(onlineRecord), serialNumber(onlineRecord),
-                    serialNumber(offlineRecord), onlineTax.toPlainString(), offlineTax.toPlainString(),
-                    onlineTax.subtract(offlineTax).abs().toPlainString());
-        }
+        addDemandComparisons(onlineHigh, analysis.onlineHigh);
+        addDemandComparisons(offlineHigh, analysis.offlineHigh);
         addReportLink(panel, "Online Demand High · " + onlineHigh.rows.size(), onlineHigh,
                 () -> showErrorReports(source, records));
         addReportLink(panel, "Offline Demand High · " + offlineHigh.rows.size(), offlineHigh,
                 () -> showErrorReports(source, records));
-        if (ambiguous > 0) panel.addView(label(ambiguous + " duplicate groups need review before tax comparison.",
-                14, 0xff444b47, false));
+        String comparisonStatus = "Matched house number and owner: " + analysis.matched
+                + " · Equal tax: " + analysis.equal + " · Duplicate matches: " + analysis.ambiguous
+                + " · Unreadable tax: " + analysis.unreadablePairs;
+        panel.addView(label(comparisonStatus, 14, 0xff444b47, false));
+        if (analysis.online.count == 0 || analysis.offline.count == 0) {
+            panel.addView(label("Load both Online and Offline Demand to compare house tax.", 14, 0xff444b47, false));
+        }
     }
 
-    private int distinctHouseCount(List<SearchHit> group) {
-        Set<String> houses = new HashSet<>();
-        for (SearchHit hit : group) {
-            String house = normalizeHouseNumber(houseNumber(hit.record));
-            if (!house.isEmpty()) houses.add(house);
+    private void addDemandComparisons(ReportData report, List<DemandErrorReport.Pair<SearchHit>> pairs) {
+        for (DemandErrorReport.Pair<SearchHit> pair : pairs) {
+            JSONObject online = pair.online.record.record;
+            JSONObject offline = pair.offline.record.record;
+            report.add(houseNumber(online), ownerName(online), serialNumber(online), serialNumber(offline),
+                    pair.online.tax.toPlainString(), pair.offline.tax.toPlainString(),
+                    pair.online.tax.subtract(pair.offline.tax).abs().toPlainString());
         }
-        return houses.size();
     }
 
     private ReportData comparisonReport(String title, String source) {
@@ -1137,15 +1308,7 @@ public class MainActivity extends Activity {
     }
 
     private String houseTax(JSONObject record) {
-        return recordField(record, "House Tax", "House Tax Amount", "Property Tax");
-    }
-
-    private java.math.BigDecimal comparableTax(JSONObject record) {
-        try {
-            return new java.math.BigDecimal(houseTax(record).replaceAll("[,₹\\s]", ""));
-        } catch (NumberFormatException unavailable) {
-            return null;
-        }
+        return recordField(record, "House Tax", "House Tax Amount", "Property Tax", "Property Tax Amount", "ఇంటి పన్ను");
     }
 
     private void addReportLink(LinearLayout panel, String caption, ReportData report, Runnable back) {
@@ -1153,6 +1316,10 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout openReportPage(String title, Runnable back) {
+        return openReportPage(title, back, true);
+    }
+
+    private LinearLayout openReportPage(String title, Runnable back, boolean scrollContent) {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(uiFill(0xfff8f9fa));
@@ -1170,9 +1337,13 @@ public class MainActivity extends Activity {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(14), dp(8), dp(14), dp(14));
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(panel);
-        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (scrollContent) {
+            ScrollView scroll = new ScrollView(this);
+            scroll.addView(panel);
+            page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else {
+            page.addView(panel, new LinearLayout.LayoutParams(-1, 0, 1));
+        }
         showFullScreenPage(page, null);
         reportBack = back;
         return panel;
@@ -1256,8 +1427,9 @@ public class MainActivity extends Activity {
             boolean saved;
             try (OutputStream output = getContentResolver().openOutputStream(destination, "wt")) {
                 if (output == null) throw new IOException("No writable destination");
-                if (pdf) ReportExport.pdf(output, report.title, report.headers, report.rows);
-                else ReportExport.excel(output, report.title, report.headers, report.rows);
+                if (pdf && report.spreadsheetPdf) ReportExport.tablePdf(output, report.title, report.headers, report.rows);
+                else if (pdf) ReportExport.pdf(output, report.title, report.headers, report.rows);
+                else ReportExport.excel(output, report.title, report.headers, report.rows, report.styledExcel);
                 saved = true;
             } catch (Exception failure) {
                 saved = false;
@@ -1713,10 +1885,12 @@ public class MainActivity extends Activity {
         try {
             row.put("_headers", new JSONArray(recordHeaders));
             row.put("_firestoreId", document.getId());
-            row.put("_row", document.getLong("sourceRow") == null ? "" : String.valueOf(document.getLong("sourceRow")));
-            row.put("_sheet", document.getLong("sourceSheet") == null ? 0 : document.getLong("sourceSheet"));
+            Object sourceRow = document.get("sourceRow");
+            Object sourceSheet = document.get("sourceSheet");
+            row.put("_row", sourceRow == null ? "" : String.valueOf(sourceRow));
+            row.put("_sheet", sourceSheet == null ? 0 : sourceSheet);
             row.put("_sourceWorkbook", document.getString("sourceWorkbook") == null ? "Firestore record" : document.getString("sourceWorkbook"));
-            row.put("_demandType", document.getString("demandType") == null ? "Online" : document.getString("demandType"));
+            row.put("_demandType", firestoreDocumentDemandType(document));
         } catch (Exception ignored) {}
         return row;
     }
@@ -3544,7 +3718,7 @@ public class MainActivity extends Activity {
             ArrayList<DocumentSnapshot> reportDocuments = new ArrayList<>(documents.values());
             new Thread(() -> {
                 try {
-                    Book reportBook = createFirestoreReportBook(reportDocuments,demandType);
+                    Book reportBook = createFirestoreReportBook(reportDocuments);
                     LinkedHashMap<String,SearchHit> unique = new LinkedHashMap<>();
                     addReportBook(unique,reportBook);
                     ArrayList<ArrayList<JSONObject>> duplicates = findReportDuplicates(reportBook, paidReport);
@@ -3588,36 +3762,15 @@ public class MainActivity extends Activity {
         return workbook != null && workbook.toLowerCase(Locale.ROOT).contains("offline") ? "Offline" : "Online";
     }
 
-    private Book createFirestoreReportBook(ArrayList<DocumentSnapshot> documents, String demandType) {
-        Book book = new Book("Firestore Cloud",null,new JSONArray(),new ArrayList<>());
+    private Book createFirestoreReportBook(List<DocumentSnapshot> documents) {
+        Book book = new Book("Firestore Cloud", null, new JSONArray(), new ArrayList<>());
         book.firestore = true;
         book.collectionPath = firestoreRecordsPath();
         LinkedHashSet<String> allHeaders = new LinkedHashSet<>();
         for (DocumentSnapshot document : documents) {
-            Map<String,Object> fields = (Map<String,Object>)document.get("fields");
-            Object rawHeaders = document.get("headers");
-            ArrayList<String> recordHeaders = new ArrayList<>();
-            if (rawHeaders instanceof List) for (Object header : (List<?>)rawHeaders) {
-                String name = String.valueOf(header);
-                if (!recordHeaders.contains(name)) recordHeaders.add(name);
-                allHeaders.add(name);
-            }
-            JSONObject row = new JSONObject();
-            if (fields != null) for (Map.Entry<String,Object> entry : fields.entrySet()) {
-                try { row.put(entry.getKey(),entry.getValue()==null?"":String.valueOf(entry.getValue())); } catch (Exception ignored) {}
-                if (!recordHeaders.contains(entry.getKey())) recordHeaders.add(entry.getKey());
-                allHeaders.add(entry.getKey());
-            }
-            try {
-                String workbook = document.getString("sourceWorkbook");
-                row.put("_headers",new JSONArray(recordHeaders));
-                row.put("_firestoreId",document.getId());
-                row.put("_row",document.getLong("sourceRow")==null?"":String.valueOf(document.getLong("sourceRow")));
-                row.put("_sheet",document.getLong("sourceSheet")==null?0:document.getLong("sourceSheet"));
-                row.put("_sourceWorkbook",workbook==null?"Firestore record":workbook);
-                row.put("_demandType",firestoreDocumentDemandType(document));
-                book.rows.put(row);
-            } catch (Exception ignored) {}
+            JSONObject row = firestoreDocumentToRow(document);
+            book.rows.put(row);
+            allHeaders.addAll(headersForRecord(book, row));
         }
         book.headers = new ArrayList<>(allHeaders);
         return book;
@@ -3900,11 +4053,11 @@ public class MainActivity extends Activity {
     }
 
     private String houseNumber(JSONObject record) {
-        return recordField(record, "House Number", "House No", "H.No", "Door No");
+        return recordField(record, "House Number", "House No", "H.No", "Door No", "Door Number", "ఇంటి నంబర్", "ఇంటి నంబరు");
     }
 
     private String ownerName(JSONObject record) {
-        return recordField(record, "Owner Name", "Name of Owner", "Property Owner Name", "Assessee Name", "Name");
+        return recordField(record, "Owner Name", "Name of Owner", "Name of the Owner", "Property Owner Name", "Assessee Name", "Name", "యజమాని పేరు");
     }
 
     private String ownerKey(JSONObject record) {
@@ -4819,6 +4972,8 @@ public class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         stopTlrSync();
+        stopEpmisSync();
+        destroyTlrViews();
         stopFirestoreListener();
         super.onDestroy();
     }

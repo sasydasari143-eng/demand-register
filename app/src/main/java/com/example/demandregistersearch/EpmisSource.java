@@ -1,0 +1,207 @@
+package com.example.demandregistersearch;
+
+import android.content.Context;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONTokener;
+
+import java.util.Collections;
+
+final class EpmisSource {
+    private static final String ORIGIN = "https://epanchayat.telangana.gov.in";
+    private static final String HOME = ORIGIN + "/cs";
+    private static final String ROOT = "/epmis/epmisPRHTAXDCBLive.jsp";
+    private static final String DISTRICT = "/epmis/epmisPRHTAXMandDCBLive.jsp";
+    private static final String MANDAL = "/epmis/epmisPRHTAXPancDCBLive.jsp";
+    private static final String LINK_SCRIPT =
+            "JSON.stringify(Array.from(document.querySelectorAll('#report tbody a[href]'))"
+            + ".map(a=>[a.textContent.trim(),a.href]))";
+    private static final String REPORT_SCRIPT =
+            "(function(){const table=document.getElementById('report');if(!table||!table.tHead)return null;"
+            + "const text=c=>c.textContent.replace(/\\s+/g,' ').trim();"
+            + "const lines=Array.from(table.tHead.rows);const grid=lines.map(()=>[]);"
+            + "lines.forEach((line,y)=>{let x=0;for(const cell of line.cells){"
+            + "while(grid[y][x]!==undefined)x++;"
+            + "for(let dy=0;dy<cell.rowSpan&&y+dy<lines.length;dy++)"
+            + "for(let dx=0;dx<cell.colSpan;dx++)grid[y+dy][x+dx]=cell;"
+            + "x+=cell.colSpan;}});"
+            + "const headers=Array.from({length:grid[0].length},(_,i)=>"
+            + "Array.from(new Set(grid.map(line=>line[i]))).filter(Boolean).map(text)"
+            + ".filter(value=>value&&!/^District Wise DCB of GPs/i.test(value)).join(' / '));"
+            + "return JSON.stringify({headers,rows:Array.from(table.tBodies).flatMap(body=>"
+            + "Array.from(body.rows,row=>Array.from(row.cells,text)))});})()";
+
+    interface Result {
+        void accept(JSONObject report, String message);
+    }
+
+    private final WebView web;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final String district;
+    private final String mandal;
+    private final String village;
+    private final String lgd;
+    private final Result result;
+    private String expectedPath;
+    private Uri districtLink;
+    private Uri mandalLink;
+    private boolean closed;
+    private int generation;
+
+    EpmisSource(Context context, String district, String mandal, String village, String lgd, Result result) {
+        this.district = district;
+        this.mandal = mandal;
+        this.village = village;
+        this.lgd = lgd;
+        this.result = result;
+        web = new WebView(context);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setAllowFileAccess(false);
+        web.getSettings().setAllowContentAccess(false);
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return request.isForMainFrame() && !TlrRoute.official(request.getUrl().toString());
+            }
+
+            @Override public void onPageFinished(WebView view, String url) {
+                if (closed || !url.equals(view.getUrl())) return;
+                if (!TlrRoute.official(url) || !expectedPath.equals(Uri.parse(url).getPath())) {
+                    finish(null, "The official EPMIS page could not be reached.");
+                } else if (HOME.equals(url)) {
+                    load(ORIGIN + ROOT, url);
+                } else {
+                    int request = generation;
+                    handler.postDelayed(() -> read(url, request), 150);
+                }
+            }
+
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame()) finish(null, "Could not read the official EPMIS report.");
+            }
+        });
+    }
+
+    void start() {
+        handler.postDelayed(() -> finish(null, "The official EPMIS report timed out."), 45000);
+        load(HOME, null);
+    }
+
+    void cancel() {
+        if (closed) return;
+        closed = true;
+        handler.removeCallbacksAndMessages(null);
+        web.stopLoading();
+        web.destroy();
+    }
+
+    private void load(String url, String referer) {
+        expectedPath = Uri.parse(url).getPath();
+        generation++;
+        if (referer == null) web.loadUrl(url);
+        else web.loadUrl(url, Collections.singletonMap("Referer", referer));
+    }
+
+    private void read(String url, int request) {
+        if (closed || request != generation) return;
+        boolean finalPage = MANDAL.equals(expectedPath);
+        web.evaluateJavascript(finalPage ? REPORT_SCRIPT : LINK_SCRIPT, raw -> {
+            if (closed || request != generation) return;
+            try {
+                Object decoded = new JSONTokener(raw).nextValue();
+                if (!(decoded instanceof String)) {
+                    finish(null, "The official EPMIS report table was unavailable.");
+                    return;
+                }
+                if (finalPage) {
+                    Uri current = Uri.parse(url);
+                    if (!sameParam(current, mandalLink, "distcode")
+                            || !sameParam(current, mandalLink, "mandcode")
+                            || !sameParam(current, mandalLink, "finyear")) {
+                        finish(null, "The EPMIS page no longer matches the selected mandal.");
+                        return;
+                    }
+                    JSONObject report = selectReport(new JSONObject((String) decoded), village, lgd);
+                    report.put("year", current.getQueryParameter("finyear"));
+                    finish(report, "");
+                } else {
+                    boolean state = ROOT.equals(expectedPath);
+                    String link = findLink(new JSONArray((String) decoded), state ? district : mandal,
+                            state ? DISTRICT : MANDAL);
+                    if (link == null) {
+                        finish(null, state ? "No unique district matched your profile."
+                                : "No unique mandal matched your profile.");
+                        return;
+                    }
+                    if (state) districtLink = Uri.parse(link);
+                    else mandalLink = Uri.parse(link);
+                    load(link, url);
+                }
+            } catch (JSONException malformed) {
+                finish(null, "No unique Gram Panchayat report matched your profile and LGD details.");
+            }
+        });
+    }
+
+    private String findLink(JSONArray links, String name, String target) throws JSONException {
+        String chosen = null;
+        for (int i = 0; i < links.length(); i++) {
+            JSONArray entry = links.getJSONArray(i);
+            if (!TlrRoute.same(name, entry.getString(0))) continue;
+            String url = entry.getString(1);
+            if (!TlrRoute.official(url)) continue;
+            Uri uri = Uri.parse(url);
+            if (!target.equals(uri.getPath()) || uri.getQueryParameter("distcode") == null
+                    || uri.getQueryParameter("finyear") == null) continue;
+            if (MANDAL.equals(target) && (districtLink == null
+                    || !sameParam(uri, districtLink, "distcode")
+                    || !sameParam(uri, districtLink, "finyear")
+                    || uri.getQueryParameter("mandcode") == null)) continue;
+            if (chosen != null && !chosen.equals(url)) return null;
+            chosen = url;
+        }
+        return chosen;
+    }
+
+    private static boolean sameParam(Uri first, Uri other, String name) {
+        String expected = other.getQueryParameter(name);
+        return expected != null && expected.equals(first.getQueryParameter(name));
+    }
+
+    static JSONObject selectReport(JSONObject data, String village, String lgd) throws JSONException {
+        JSONArray headers = data.getJSONArray("headers");
+        JSONArray rows = data.getJSONArray("rows");
+        int gp = -1;
+        int lgdColumn = -1;
+        for (int j = 0; j < headers.length(); j++) {
+            String key = TlrRoute.key(headers.getString(j));
+            if ("panchayat".equals(key) || "grampanchayat".equals(key)) gp = j;
+            if ("lgdcode".equals(key) || "gplgdcode".equals(key)) lgdColumn = j;
+        }
+        if (gp < 0) throw new JSONException("Panchayat column missing");
+        JSONArray match = null;
+        for (int i = 0; i < rows.length(); i++) {
+            JSONArray row = rows.getJSONArray(i);
+            if (row.length() != headers.length() || !TlrRoute.same(village, row.optString(gp))) continue;
+            if (lgdColumn >= 0 && !lgd.equals(row.optString(lgdColumn).trim())) continue;
+            if (match != null) throw new JSONException("Ambiguous Panchayat");
+            match = row;
+        }
+        if (match == null) throw new JSONException("Profile Panchayat not found");
+        return new JSONObject().put("headers", headers).put("values", match);
+    }
+
+    private void finish(JSONObject report, String message) {
+        if (closed) return;
+        cancel();
+        result.accept(report, message);
+    }
+}
