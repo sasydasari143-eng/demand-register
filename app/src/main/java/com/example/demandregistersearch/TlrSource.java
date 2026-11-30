@@ -16,7 +16,7 @@ import java.util.Collections;
 
 final class TlrSource {
     static final String PORTAL = "https://epanchayat.telangana.gov.in/DashboradC?servtype=TLR";
-    private static final String HOME = "https://epanchayat.telangana.gov.in/cs";
+    static final String HOME = "https://epanchayat.telangana.gov.in/cs";
     private static final String[] LGD = {"lgd", "lgdcode", "gplgdcode", "grampanchayatlgdcode"};
     private static final String READ_LINKS =
             "(function(){return JSON.stringify(Array.from(document.querySelectorAll('#tableID a[href]'))"

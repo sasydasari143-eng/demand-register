@@ -927,8 +927,15 @@ public class MainActivity extends Activity {
     }
 
     private void openTlrDashboard() {
-        final String home = "https://epanchayat.telangana.gov.in/cs";
+        String profile = tlrProfile();
+        String[] fields = profile.split(Pattern.quote("|"), -1);
+        String reportUrl = profile.equals(prefs.getString("tlr_profile", ""))
+                ? prefs.getString("tlr_url", "") : "";
         LinearLayout panel = openReportPage("Official TLR Dashboard", () -> showMenu(MenuSection.TLR), false);
+        if (fields.length != 4 || !TlrRoute.matchesReport(reportUrl, fields[0], fields[1], fields[2])) {
+            panel.addView(label("Sync the TLR report for your profile first.", 15, 0xff34483b, false));
+            return;
+        }
         android.webkit.WebView dashboard = createTlrReader();
         tlrDashboardView = dashboard;
         dashboard.getSettings().setJavaScriptEnabled(true);
@@ -936,7 +943,7 @@ public class MainActivity extends Activity {
         dashboard.setVisibility(View.INVISIBLE);
         panel.addView(dashboard, new LinearLayout.LayoutParams(-1, 0, 1));
         dashboard.setWebViewClient(new android.webkit.WebViewClient() {
-            private boolean openingDashboard;
+            private boolean openingReport;
 
             @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view,
                     android.webkit.WebResourceRequest request) {
@@ -945,10 +952,10 @@ public class MainActivity extends Activity {
 
             @Override public void onPageFinished(android.webkit.WebView view, String url) {
                 if (view != tlrDashboardView) return;
-                if (!openingDashboard && home.equals(url)) {
-                    openingDashboard = true;
-                    view.loadUrl(TlrSource.PORTAL, Collections.singletonMap("Referer", home));
-                } else if (TlrRoute.dashboard(url)) {
+                if (!openingReport && TlrSource.HOME.equals(url)) {
+                    openingReport = true;
+                    view.loadUrl(reportUrl, Collections.singletonMap("Referer", TlrSource.HOME));
+                } else if (TlrRoute.matchesReport(url, fields[0], fields[1], fields[2])) {
                     view.evaluateJavascript("(function(){var style=document.createElement('style');"
                             + "style.textContent='body *{pointer-events:none!important;user-select:none!important}';"
                             + "document.head.appendChild(style);"
@@ -968,7 +975,7 @@ public class MainActivity extends Activity {
                 if (request.isForMainFrame()) dashboardUnavailable(view, panel);
             }
         });
-        dashboard.loadUrl(home);
+        dashboard.loadUrl(TlrSource.HOME);
     }
 
     private void dashboardUnavailable(android.webkit.WebView view, LinearLayout panel) {
