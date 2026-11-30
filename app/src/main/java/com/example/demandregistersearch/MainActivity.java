@@ -134,6 +134,7 @@ public class MainActivity extends Activity {
         ERROR_REPORT("Error Report"),
         TLR("Trade License TLR Report"),
         EPMIS("EPMIS Report"),
+        HOUSE_TAX("House Tax Assessee Details"),
         SETTINGS("Settings");
 
         final String title;
@@ -751,6 +752,10 @@ public class MainActivity extends Activity {
     }
 
     private void showMenu(MenuSection section) {
+        if (section == MenuSection.HOUSE_TAX) {
+            openHouseTax();
+            return;
+        }
         stopTlrSync();
         stopEpmisSync();
         destroyTlrViews();
@@ -816,6 +821,22 @@ public class MainActivity extends Activity {
         showFullScreenPage(page, null);
         if (section == MenuSection.TLR) syncTlr(panel);
         if (epmisContent != null) syncEpmis(epmisContent);
+    }
+
+    private void openHouseTax() {
+        LinearLayout panel = openReportPage("House Tax Assessee Details", () -> showMenu(null), false);
+        String district = prefs.getString(PROFILE_DISTRICT, "").trim();
+        String mandal = prefs.getString(PROFILE_MANDAL, "").trim();
+        String village = prefs.getString(PROFILE_VILLAGE, "").trim();
+        if (district.isEmpty() || mandal.isEmpty() || village.isEmpty()) {
+            panel.addView(label("Set District, Mandal and Gram Panchayat in your GP profile.", 15, 0xff34483b, false));
+            return;
+        }
+        TextView status = label("Matching your GP profile on e-Panchayat…", 15, 0xff34483b, false);
+        panel.addView(status);
+        HouseTaxPortal portal = new HouseTaxPortal(this, status, district, mandal, village);
+        panel.addView(portal, new LinearLayout.LayoutParams(-1, 0, 1));
+        portal.loadUrl(HouseTaxPortal.URL);
     }
 
     private static final class ReportData {
