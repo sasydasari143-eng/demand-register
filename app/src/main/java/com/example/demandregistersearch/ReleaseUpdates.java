@@ -18,6 +18,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -27,12 +28,20 @@ import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 public final class ReleaseUpdates extends JobService {
     private static final String REPOSITORY = "sasydasari143-eng/demand-register";
+    static final String LAST_CHECK = "last_check";
+    static final String OPEN_UPDATE = "com.example.demandregistersearch.OPEN_UPDATE";
+    private static final long CHECK_INTERVAL = TimeUnit.DAYS.toMillis(1);
+    private static final Pattern APK_VERSION = Pattern.compile(
+            "DemandRegister[-_](?:v)?([0-9]+(?:\\.[0-9]+)*)\\.apk", Pattern.CASE_INSENSITIVE);
     private static final String CHANNEL = "release_updates";
     private static final int UPDATE_JOB = 7100;
     private static final int UPDATE_NOTIFICATION = 7101;
@@ -45,22 +54,40 @@ public final class ReleaseUpdates extends JobService {
 
     static final class Release {
         final String tag;
-        final String page;
+        final String downloadUrl;
 
-        Release(String tag, String page) {
+        Release(String tag, String downloadUrl) {
             this.tag = tag;
-            this.page = page;
+            this.downloadUrl = downloadUrl;
         }
     }
 
     static void schedule(Context context) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (scheduler.getPendingJob(UPDATE_JOB) != null) return;
+        JobInfo pending = scheduler.getPendingJob(UPDATE_JOB);
+        if (pending != null && pending.getIntervalMillis() == CHECK_INTERVAL) return;
         scheduler.schedule(new JobInfo.Builder(UPDATE_JOB, new ComponentName(context, ReleaseUpdates.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPeriodic(TimeUnit.HOURS.toMillis(6))
+                .setPeriodic(CHECK_INTERVAL)
                 .setPersisted(true)
                 .build());
+    }
+
+    static SharedPreferences preferences(Context context) {
+        return context.getSharedPreferences(CHANNEL, MODE_PRIVATE);
+    }
+
+    static Release cachedRelease(Context context) {
+        SharedPreferences preferences = preferences(context);
+        String version = preferences.getString("available_version", "");
+        String url = preferences.getString("available_url", "");
+        return !url.isEmpty() && compareVersions(version, installedVersion(context)) > 0
+                ? new Release(version, url) : null;
+    }
+
+    static boolean checkDue(Context context) {
+        long elapsed = System.currentTimeMillis() - preferences(context).getLong(LAST_CHECK, 0);
+        return elapsed < 0 || elapsed >= CHECK_INTERVAL;
     }
 
     static void check(Context context, Result result) {
@@ -70,6 +97,15 @@ public final class ReleaseUpdates extends JobService {
             boolean failed = false;
             try {
                 release = latestUpdate(app);
+                SharedPreferences.Editor editor = preferences(app).edit();
+                if (release == null) {
+                    editor.remove("available_version").remove("available_url").remove("notified_tag");
+                    app.getSystemService(NotificationManager.class).cancel(UPDATE_NOTIFICATION);
+                } else {
+                    editor.putString("available_version", release.tag)
+                            .putString("available_url", release.downloadUrl);
+                }
+                editor.putLong(LAST_CHECK, System.currentTimeMillis()).apply();
             } catch (Exception e) {
                 failed = true;
             }
@@ -124,12 +160,46 @@ public final class ReleaseUpdates extends JobService {
                     if (body.length() > 1024 * 1024) throw new IOException("Release response is too large");
                 }
             }
-            String tag = new JSONObject(body.toString()).getString("tag_name");
-            if (compareVersions(tag, installedVersion(context)) <= 0) return null;
-            return new Release(tag, "https://github.com/" + REPOSITORY + "/releases/tag/" + Uri.encode(tag));
+            return downloadableUpdate(new JSONObject(body.toString()), installedVersion(context));
         } finally {
             connection.disconnect();
         }
+    }
+
+    static Release downloadableUpdate(JSONObject metadata, String installed) throws Exception {
+        if (metadata.optBoolean("draft") || metadata.optBoolean("prerelease")) return null;
+        String tag = metadata.getString("tag_name");
+        String tagVersion = tag.matches("[vV]?[0-9]+(?:\\.[0-9]+)*") ? tag : null;
+        JSONArray assets = metadata.optJSONArray("assets");
+        if (assets == null) return null;
+
+        Release fallback = null;
+        int fallbackCount = 0;
+        for (int i = 0; i < assets.length(); i++) {
+            JSONObject asset = assets.getJSONObject(i);
+            String name = asset.getString("name");
+            String url = asset.optString("browser_download_url");
+            String expectedUrl = "https://github.com/" + REPOSITORY + "/releases/download/"
+                    + Uri.encode(tag) + "/" + Uri.encode(name);
+            if (!"uploaded".equals(asset.optString("state")) || !expectedUrl.equals(url)
+                    || !name.toLowerCase(Locale.ROOT).endsWith(".apk")) continue;
+
+            Matcher apkVersion = APK_VERSION.matcher(name);
+            if (apkVersion.matches()) {
+                String version = apkVersion.group(1);
+                if (compareVersions(version, installed) > 0
+                        && (tagVersion == null || compareVersions(version, tagVersion) == 0)) {
+                    return new Release(version, url);
+                }
+                continue;
+            }
+            if (tagVersion != null && compareVersions(tagVersion, installed) > 0) {
+                // A single APK can also be published with a version-independent name.
+                fallbackCount++;
+                fallback = new Release(tagVersion, url);
+            }
+        }
+        return fallbackCount == 1 ? fallback : null;
     }
 
     static int compareVersions(String first, String second) {
@@ -170,14 +240,15 @@ public final class ReleaseUpdates extends JobService {
         SharedPreferences preferences = getSharedPreferences(CHANNEL, MODE_PRIVATE);
         if (release.tag.equals(preferences.getString("notified_tag", ""))) return;
 
-        Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(release.page));
+        Intent open = new Intent(this, MainActivity.class).setAction(OPEN_UPDATE)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent target = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
         manager.notify(UPDATE_NOTIFICATION, builder
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("You have an update")
-                .setContentText("Demand Register " + release.tag + " is available on GitHub.")
+                .setContentText("Demand Register " + release.tag + " is available. Tap to download.")
                 .setContentIntent(target)
                 .setAutoCancel(true)
                 .build());
