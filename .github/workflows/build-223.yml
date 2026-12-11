@@ -13,12 +13,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Restore Firebase build configuration from 2.2.2
+        run: |
+          curl --fail --silent --show-error --location             https://github.com/sasydasari143-eng/demand-register/releases/download/v2.2.2/DemandRegister-2.2.2.apk             --output previous.apk
+          echo '91a2dcd4eb18ea5141b5ea4b475a5ec3707cce9e1284e57de80787e958dba  previous.apk' | sha256sum --check
+          aapt2_path=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)
+          python .github/firebase-from-apk.py "$aapt2_path" previous.apk app/google-services.json
       - name: Assemble APK using the runner JDK
         run: |
           rm gradle/gradle-daemon-jvm.properties
           bash gradlew --no-daemon assembleRelease
       - uses: actions/upload-artifact@v4
         with:
-          name: demand-register-2.2.3-unsigned
+          name: demand-register-2.2.3-firebase-unsigned
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
