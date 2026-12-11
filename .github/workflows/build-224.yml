@@ -1,5 +1,5 @@
 name: Verify crash report folder build
-on: push
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:

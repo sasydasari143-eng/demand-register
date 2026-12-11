@@ -1,0 +1,78 @@
+name: Verify the Demand Register in-app update
+on:
+  push:
+    paths:
+      - .github/workflows/install-224.yml
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Prepare the Android emulator
+        run: |
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager_path=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | sort -V | tail -1)
+          "$sdkmanager_path" --install emulator "$image" > sdk-install.log 2>&1 || { tail -50 sdk-install.log; exit 1; }
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "${sdkmanager_path%/*}/avdmanager" create avd --force --name demand_register --package "$image" --device pixel_2
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -x demand_register
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          "$ANDROID_HOME/emulator/emulator" -avd demand_register -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect > emulator.log 2>&1 &
+          timeout 240 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done' || { tail -80 emulator.log; exit 1; }
+          adb shell input keyevent 82
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.2.3/DemandRegister-2.2.3.apk" -o previous.apk
+          adb install -g previous.apk
+          package=com.example.demandregistersearch
+          adb shell appops set "$package" REQUEST_INSTALL_PACKAGES allow
+          adb shell am start -W -n "$package/.MainActivity"
+          python - <<'PY'
+          import re
+          import subprocess
+          import time
+          import xml.etree.ElementTree as ET
+
+          def adb(*args):
+              return subprocess.run(["adb", *args], capture_output=True, text=True, timeout=25, check=False)
+
+          def tap(labels, installer=False, timeout=100):
+              deadline = time.monotonic() + timeout
+              latest = ""
+              while time.monotonic() < deadline:
+                  result = adb("shell", "uiautomator", "dump", "/sdcard/update-test.xml")
+                  if result.returncode == 0:
+                      latest = adb("shell", "cat", "/sdcard/update-test.xml").stdout
+                      try:
+                          nodes = ET.fromstring(latest).iter("node")
+                          for node in nodes:
+                              if node.get("text", "").lower() not in labels or node.get("clickable") != "true":
+                                  continue
+                              if installer and "packageinstaller" not in node.get("package", ""):
+                                  continue
+                              x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+                              adb("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+                              print("Tapped", node.get("text"), node.get("package"), flush=True)
+                              return
+                      except ET.ParseError:
+                          pass
+                  time.sleep(2)
+              print("Last screen labels:", re.findall(r'text="([^"]+)"', latest))
+              raise SystemExit(f"Could not find {labels}")
+
+          tap({"download"})
+          tap({"install"})
+          tap({"update", "install"}, installer=True)
+          deadline = time.monotonic() + 60
+          while time.monotonic() < deadline:
+              state = adb("shell", "dumpsys", "package", "com.example.demandregistersearch").stdout
+              if "versionName=2.2.4" in state:
+                  print("2.2.4 installed through the app's GitHub updater")
+                  break
+              time.sleep(2)
+          else:
+              raise SystemExit("Android package still is not at version 2.2.4")
+          PY
