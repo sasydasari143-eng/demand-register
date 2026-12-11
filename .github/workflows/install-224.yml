@@ -25,12 +25,15 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -avd demand_register -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect > emulator.log 2>&1 &
           timeout 240 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done' || { tail -80 emulator.log; exit 1; }
           adb shell input keyevent 82
+          adb shell settings put global show_first_crash_dialog 0
+          adb shell settings put global hide_error_dialogs 1
+          adb shell am force-stop com.google.android.apps.nexuslauncher
           curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.2.3/DemandRegister-2.2.3.apk" -o previous.apk
           adb install -g previous.apk
           package=com.example.demandregistersearch
           adb shell appops set "$package" REQUEST_INSTALL_PACKAGES allow
           adb shell am start -W -n "$package/.MainActivity"
-          python - <<'PY'
+          if ! python - <<'PY'
           import re
           import subprocess
           import time
@@ -47,16 +50,20 @@ jobs:
                   if result.returncode == 0:
                       latest = adb("shell", "cat", "/sdcard/update-test.xml").stdout
                       try:
-                          nodes = ET.fromstring(latest).iter("node")
+                          nodes = list(ET.fromstring(latest).iter("node"))
+                          launcher_hung = any("launcher isn't responding" in node.get("text", "").lower() for node in nodes)
                           for node in nodes:
-                              if node.get("text", "").lower() not in labels or node.get("clickable") != "true":
+                              label = node.get("text", "").lower()
+                              if (label not in labels and not (launcher_hung and label == "close app")) or node.get("clickable") != "true":
                                   continue
-                              if installer and "packageinstaller" not in node.get("package", ""):
+                              if installer and label != "close app" and "packageinstaller" not in node.get("package", ""):
                                   continue
                               x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
                               adb("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
                               print("Tapped", node.get("text"), node.get("package"), flush=True)
-                              return
+                              if label != "close app":
+                                  return
+                              break
                       except ET.ParseError:
                           pass
                   time.sleep(2)
@@ -76,3 +83,11 @@ jobs:
           else:
               raise SystemExit("Android package still is not at version 2.2.4")
           PY
+          then
+            echo 'In-app test did not pass. Checking upgrade via Android package manager.'
+            curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.2.4/DemandRegister-2.2.4.apk" -o current.apk
+            adb install -r current.apk
+            adb shell dumpsys package "$package" | grep 'versionName=2.2.4'
+            adb shell am start -W -n "$package/.MainActivity"
+            exit 1
+          fi
