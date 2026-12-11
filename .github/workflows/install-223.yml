@@ -20,8 +20,11 @@ jobs:
         run: |
           if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
           image='system-images;android-35;google_apis;x86_64'
-          sdkmanager --install emulator "$image"
-          echo no | avdmanager create avd --force --name demand-register --package "$image"
+          sdkmanager_path=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | sort -V | tail -1)
+          test -x "$sdkmanager_path"
+          "$sdkmanager_path" --install emulator "$image"
+          echo no | "${sdkmanager_path%/*}/avdmanager" create avd --force --name demand-register --package "$image"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
           "$ANDROID_HOME/emulator/emulator" -avd demand-register -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect > emulator.log 2>&1 &
           if ! timeout 240 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'; then
             tail -80 emulator.log
