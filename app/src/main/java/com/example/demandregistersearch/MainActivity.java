@@ -230,6 +230,8 @@ public class MainActivity extends Activity {
         }
     }
 
+    private UpdatePrompt updatePrompt;
+
     @Override public void onCreate(Bundle state) {
         SharedPreferences appearance = getSharedPreferences(APPEARANCE, MODE_PRIVATE);
         darkTheme = appearance.getBoolean("dark", false);
@@ -257,6 +259,7 @@ public class MainActivity extends Activity {
         }
         if (selectedSource < SOURCE_EXCEL || selectedSource > SOURCE_ALL) selectedSource = SOURCE_FIRESTORE;
         prefs.edit().putInt(PREF_SEARCH_SOURCE, selectedSource).apply();
+        updatePrompt = new UpdatePrompt(this);
         ReleaseUpdates.schedule(this);
         initializeFirebaseIfAvailable();
         loadSavedBooks();
@@ -1579,27 +1582,24 @@ public class MainActivity extends Activity {
     }
 
     private void checkForUpdate() {
-        ProgressBar progress = new ProgressBar(this);
-        AlertDialog checking = new AlertDialog.Builder(this)
-                .setTitle("Checking for updates").setView(progress)
-                .setNegativeButton("Cancel", null).show();
-        ReleaseUpdates.check(this, (release, failed) -> {
-            if (isFinishing() || isDestroyed() || !checking.isShowing()) return;
-            checking.dismiss();
-            AlertDialog.Builder result = new AlertDialog.Builder(this).setPositiveButton("OK", null);
-            if (failed) {
-                result.setTitle("Update check unavailable")
-                        .setMessage("Could not reach GitHub. Please try again.");
-            } else if (release == null) {
-                result.setTitle("You are up to date").setMessage("Installed version: " + ReleaseUpdates.installedVersion(this));
-            } else {
-                result.setTitle("You have an update")
-                        .setMessage("Installed version: " + ReleaseUpdates.installedVersion(this)
-                                + "\nLatest version: " + release.tag)
-                        .setNeutralButton("Open GitHub Release", (dialog, which) -> openReleaseLink(release.page));
-            }
-            result.show();
-        });
+        updatePrompt.check(true);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        boolean fromNotification = ReleaseUpdates.OPEN_UPDATE.equals(getIntent().getAction());
+        if (fromNotification) getIntent().setAction(null);
+        updatePrompt.resume(fromNotification);
+    }
+
+    @Override protected void onPause() {
+        updatePrompt.pause();
+        super.onPause();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
     }
 
     private void openReleaseLink(String page) {
