@@ -65,9 +65,8 @@ public class MainActivity extends Activity {
     private int appColor;
 
     private static final int SAVE_REPORT = 4202;
-    private static final int CHOOSE_CRASH_FOLDER = 4214;
+    private static final int FIRST_STORAGE_PERMISSION = 4214;
     private static final int FIRST_NOTIFICATION_PERMISSION = 4215;
-    private static final int SAVE_CRASH_REPORT = 4216;
     private static final String PROFILE_LGD = "profile_lgd";
     private TlrSource tlrSource;
     private EpmisSource epmisSource;
@@ -301,38 +300,26 @@ public class MainActivity extends Activity {
                 if (state.getBoolean("settings_open")) showMenu(MenuSection.SETTINGS);
             }
         }
-        if (!prefs.getBoolean("initial_permissions_prompted", false)) {
-            prefs.edit().putBoolean("initial_permissions_prompted", true).apply();
-            getWindow().getDecorView().post(() -> {
-                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, FIRST_NOTIFICATION_PERMISSION);
-                } else promptCrashReportFolder();
-            });
-        }
+        getWindow().getDecorView().post(this::requestInitialPermissions);
     }
 
-    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
-        super.onRequestPermissionsResult(requestCode, permissions, results);
-        if (requestCode == FIRST_NOTIFICATION_PERMISSION) promptCrashReportFolder();
-    }
-
-    private void promptCrashReportFolder() {
+    private void requestInitialPermissions() {
         if (isFinishing() || isDestroyed()) return;
-        new AlertDialog.Builder(this).setTitle("Crash report storage")
-                .setMessage("Choose a folder for exported crash reports. The app keeps its own crash log automatically.")
-                .setPositiveButton("Choose folder", (dialog, which) -> chooseCrashReportFolder())
-                .setNegativeButton("Skip", null).show();
-    }
-
-    private void chooseCrashReportFolder() {
-        Intent folder = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        try {
-            startActivityForResult(folder, CHOOSE_CRASH_FOLDER);
-        } catch (android.content.ActivityNotFoundException error) {
-            Toast.makeText(this, "No folder picker is available.", Toast.LENGTH_LONG).show();
+        if (Build.VERSION.SDK_INT <= 28 && !prefs.getBoolean("initial_storage_permission_prompted", false)) {
+            prefs.edit().putBoolean("initial_storage_permission_prompted", true).apply();
+            if (checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                        FIRST_STORAGE_PERMISSION);
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("initial_permissions_prompted", false)) {
+            prefs.edit().putBoolean("initial_permissions_prompted", true).apply();
+            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},
+                        FIRST_NOTIFICATION_PERMISSION);
+            }
         }
     }
 
@@ -351,35 +338,13 @@ public class MainActivity extends Activity {
     }
 
     private void saveCrashReport(String report) {
-        String folder = prefs.getString("crash_report_folder", "");
-        if (!folder.isEmpty()) {
-            try {
-                android.net.Uri tree = android.net.Uri.parse(folder);
-                android.net.Uri parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(
-                        tree, android.provider.DocumentsContract.getTreeDocumentId(tree));
-                android.net.Uri file = android.provider.DocumentsContract.createDocument(
-                        getContentResolver(), parent, "text/plain", "DemandRegister-crash.txt");
-                if (file != null && writeCrashReport(file, report)) return;
-            } catch (java.io.IOException | RuntimeException unavailable) {
-                android.util.Log.w("DemandRegister", "Crash report folder unavailable", unavailable);
-            }
-        }
         try {
-            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain")
-                    .putExtra(Intent.EXTRA_TITLE, "DemandRegister-crash.txt"), SAVE_CRASH_REPORT);
-        } catch (android.content.ActivityNotFoundException error) {
-            Toast.makeText(this, "No file picker is available.", Toast.LENGTH_LONG).show();
+            String location = CrashReports.export(this, report);
+            Toast.makeText(this, "Crash report saved to " + location + ".", Toast.LENGTH_LONG).show();
+        } catch (IOException | RuntimeException error) {
+            Toast.makeText(this, "Could not export the crash report. You can still share it.",
+                    Toast.LENGTH_LONG).show();
         }
-    }
-
-    private boolean writeCrashReport(android.net.Uri uri, String report) throws java.io.IOException {
-        try (java.io.OutputStream output = getContentResolver().openOutputStream(uri)) {
-            if (output == null) return false;
-            output.write(report.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        }
-        Toast.makeText(this, "Crash report saved.", Toast.LENGTH_SHORT).show();
-        return true;
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -2041,7 +2006,6 @@ public class MainActivity extends Activity {
 
     private void addSettingsMenu(LinearLayout panel) {
         addMenuItem(panel, "Crash Report", this::showCrashReport);
-        addMenuItem(panel, "Choose Crash Report Folder", this::chooseCrashReportFolder);
         addMenuItem(panel, "About", this::showAbout);
         addMenuItem(panel, "Check for Update", this::checkForUpdate);
         Switch theme = new Switch(this);
@@ -3406,21 +3370,6 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
         super.onActivityResult(requestCode,resultCode,data);
-        if (requestCode == CHOOSE_CRASH_FOLDER || requestCode == SAVE_CRASH_REPORT) {
-            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
-            try {
-                if (requestCode == CHOOSE_CRASH_FOLDER) {
-                    int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                    getContentResolver().takePersistableUriPermission(data.getData(), flags);
-                    prefs.edit().putString("crash_report_folder", data.getData().toString()).apply();
-                } else if (!writeCrashReport(data.getData(), CrashReports.read(this))) {
-                    Toast.makeText(this, "Could not save the crash report.", Toast.LENGTH_LONG).show();
-                }
-            } catch (java.io.IOException | RuntimeException error) {
-                Toast.makeText(this, "Could not access the selected storage location.", Toast.LENGTH_LONG).show();
-            }
-            return;
-        }
         if (requestCode == SAVE_REPORT) {
             ReportData report = pendingReportExport;
             pendingReportExport = null;
