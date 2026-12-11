@@ -1,5 +1,5 @@
-name: Build Demand Register 2.2.3
-on: workflow_dispatch
+name: Verify crash report folder build
+on: push
 permissions:
   contents: read
 jobs:
