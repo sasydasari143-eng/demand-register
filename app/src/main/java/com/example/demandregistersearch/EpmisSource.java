@@ -22,9 +22,6 @@ final class EpmisSource {
     private static final String ROOT = "/epmis/epmisPRHTAXDCBLive.jsp";
     private static final String DISTRICT = "/epmis/epmisPRHTAXMandDCBLive.jsp";
     private static final String MANDAL = "/epmis/epmisPRHTAXPancDCBLive.jsp";
-    private static final String LINK_SCRIPT =
-            "JSON.stringify(Array.from(document.querySelectorAll('#report tbody a[href]'))"
-            + ".map(a=>[a.textContent.trim(),a.href]))";
     private static final String REPORT_SCRIPT =
             "(function(){const table=document.getElementById('report');if(!table||!table.tHead)return null;"
             + "const text=c=>c.textContent.replace(/\\s+/g,' ').trim();"
@@ -37,7 +34,8 @@ final class EpmisSource {
             + "const headers=Array.from({length:grid[0].length},(_,i)=>"
             + "Array.from(new Set(grid.map(line=>line[i]))).filter(Boolean).map(text)"
             + ".filter(value=>value&&!/^District Wise DCB of GPs/i.test(value)).join(' / '));"
-            + "return JSON.stringify({headers,rows:Array.from(table.tBodies).flatMap(body=>"
+            + "const links=Array.from(table.querySelectorAll('tbody a[href]'),a=>[text(a),a.href]);"
+            + "return JSON.stringify({headers,links,rows:Array.from(table.tBodies).flatMap(body=>"
             + "Array.from(body.rows,row=>Array.from(row.cells,text)))});})()";
 
     interface Result {
@@ -51,6 +49,7 @@ final class EpmisSource {
     private final String village;
     private final String lgd;
     private final Result result;
+    private final JSONObject reports = new JSONObject();
     private String expectedPath;
     private Uri districtLink;
     private Uri mandalLink;
@@ -112,8 +111,8 @@ final class EpmisSource {
 
     private void read(String url, int request) {
         if (closed || request != generation) return;
-        boolean finalPage = MANDAL.equals(expectedPath);
-        web.evaluateJavascript(finalPage ? REPORT_SCRIPT : LINK_SCRIPT, raw -> {
+        String stage = expectedPath;
+        web.evaluateJavascript(REPORT_SCRIPT, raw -> {
             if (closed || request != generation) return;
             try {
                 Object decoded = new JSONTokener(raw).nextValue();
@@ -121,32 +120,54 @@ final class EpmisSource {
                     finish(null, "The official EPMIS report table was unavailable.");
                     return;
                 }
-                if (finalPage) {
-                    Uri current = Uri.parse(url);
+                JSONObject data = new JSONObject((String) decoded);
+                Uri current = Uri.parse(url);
+                if (ROOT.equals(stage)) {
+                    reports.put("district", selectArea(data, "district", district, ""));
+                    String link = findLink(data.getJSONArray("links"), district, DISTRICT);
+                    if (mandal.isEmpty()) {
+                        if (link != null) reports.put("year", Uri.parse(link).getQueryParameter("finyear"));
+                        finish(reports, "");
+                        return;
+                    }
+                    if (link == null) {
+                        finish(null, "The official mandal report link was unavailable for " + district + ".");
+                        return;
+                    }
+                    districtLink = Uri.parse(link);
+                    reports.put("year", districtLink.getQueryParameter("finyear"));
+                    load(link, url);
+                } else if (DISTRICT.equals(stage)) {
+                    if (!sameParam(current, districtLink, "distcode")
+                            || !sameParam(current, districtLink, "finyear")) {
+                        finish(null, "The EPMIS page no longer matches the selected district and year.");
+                        return;
+                    }
+                    reports.put("mandal", selectArea(data, "mandal", mandal, ""));
+                    if (village.isEmpty()) {
+                        finish(reports, "");
+                        return;
+                    }
+                    String link = findLink(data.getJSONArray("links"), mandal, MANDAL);
+                    if (link == null) {
+                        finish(null, "The official Gram Panchayat report link was unavailable for " + mandal + ".");
+                        return;
+                    }
+                    mandalLink = Uri.parse(link);
+                    load(link, url);
+                } else {
                     if (!sameParam(current, mandalLink, "distcode")
                             || !sameParam(current, mandalLink, "mandcode")
                             || !sameParam(current, mandalLink, "finyear")) {
-                        finish(null, "The EPMIS page no longer matches the selected mandal.");
+                        finish(null, "The EPMIS page no longer matches the selected mandal and year.");
                         return;
                     }
-                    JSONObject report = selectReport(new JSONObject((String) decoded), village, lgd);
-                    report.put("year", current.getQueryParameter("finyear"));
-                    finish(report, "");
-                } else {
-                    boolean state = ROOT.equals(expectedPath);
-                    String link = findLink(new JSONArray((String) decoded), state ? district : mandal,
-                            state ? DISTRICT : MANDAL);
-                    if (link == null) {
-                        finish(null, state ? "No unique district matched your profile."
-                                : "No unique mandal matched your profile.");
-                        return;
-                    }
-                    if (state) districtLink = Uri.parse(link);
-                    else mandalLink = Uri.parse(link);
-                    load(link, url);
+                    reports.put("panchayat", selectArea(data, "panchayat", village, lgd));
+                    finish(reports, "");
                 }
             } catch (JSONException malformed) {
-                finish(null, "No unique Gram Panchayat report matched your profile and LGD details.");
+                String area = ROOT.equals(stage) ? district : DISTRICT.equals(stage) ? mandal : village;
+                finish(null, "Could not read a unique EPMIS report row for " + area + ".");
             }
         });
     }
@@ -177,21 +198,25 @@ final class EpmisSource {
     }
 
     static JSONObject selectReport(JSONObject data, String village, String lgd) throws JSONException {
+        return selectArea(data, "panchayat", village, lgd);
+    }
+
+    static JSONObject selectArea(JSONObject data, String areaType, String area, String lgd) throws JSONException {
         JSONArray headers = data.getJSONArray("headers");
         JSONArray rows = data.getJSONArray("rows");
         int gp = -1;
         int lgdColumn = -1;
         for (int j = 0; j < headers.length(); j++) {
             String key = TlrRoute.key(headers.getString(j));
-            if ("panchayat".equals(key) || "grampanchayat".equals(key)) gp = j;
+            if (areaType.equals(key) || ("panchayat".equals(areaType) && "grampanchayat".equals(key))) gp = j;
             if ("lgdcode".equals(key) || "gplgdcode".equals(key)) lgdColumn = j;
         }
         if (gp < 0) throw new JSONException("Panchayat column missing");
         JSONArray match = null;
         for (int i = 0; i < rows.length(); i++) {
             JSONArray row = rows.getJSONArray(i);
-            if (row.length() != headers.length() || !TlrRoute.same(village, row.optString(gp))) continue;
-            if (lgdColumn >= 0 && !lgd.equals(row.optString(lgdColumn).trim())) continue;
+            if (row.length() != headers.length() || !TlrRoute.same(area, row.optString(gp))) continue;
+            if ("panchayat".equals(areaType) && lgdColumn >= 0 && !lgd.equals(row.optString(lgdColumn).trim())) continue;
             if (match != null) throw new JSONException("Ambiguous Panchayat");
             match = row;
         }
@@ -202,6 +227,6 @@ final class EpmisSource {
     private void finish(JSONObject report, String message) {
         if (closed) return;
         cancel();
-        result.accept(report, message);
+        result.accept(report == null && reports.length() > 0 ? reports : report, message);
     }
 }

@@ -17,30 +17,42 @@ final class TlrRoute {
     }
 
     static boolean dashboard(String url) {
+        return dashboard(url, "TLR");
+    }
+
+    static boolean dashboard(String url, String service) {
         if (!official(url)) return false;
         URI uri = parse(url);
         return "/DashboradC".equalsIgnoreCase(uri.getPath())
-                && "TLR".equalsIgnoreCase(parameter(uri, "servtype"));
+                && service.equalsIgnoreCase(parameter(uri, "servtype"));
     }
 
     static boolean matchesStage(String url, int stage, String district, String mandal, String village) {
-        if (stage == 1) return dashboard(url);
-        if (stage == 4) return matchesReport(url, district, mandal, village);
+        return matchesStage(url, stage, district, mandal, village, "TLR");
+    }
+
+    static boolean matchesStage(String url, int stage, String district, String mandal, String village, String service) {
+        if (stage == 1) return dashboard(url, service);
+        if (stage == 4) return matchesReport(url, district, mandal, village, service);
         if (!official(url) || (stage != 2 && stage != 3)) return false;
         URI uri = parse(url);
         String[] path = uri.getPath().split("/", -1);
-        if (path.length != 7 || !"TLR".equalsIgnoreCase(path[2]) || !path[3].matches("[0-9]+")) return false;
+        if (path.length != 7 || !service.equalsIgnoreCase(path[2]) || !path[3].matches("[0-9]+")) return false;
         if (stage == 2) return "DashboradM".equalsIgnoreCase(path[1]) && same(district, path[4]);
         return "DashboradG".equalsIgnoreCase(path[1]) && same(mandal, path[4])
                 && same(district, parameter(uri, "dist_name"));
     }
 
     static boolean matchesReport(String url, String district, String mandal, String village) {
+        return matchesReport(url, district, mandal, village, "TLR");
+    }
+
+    private static boolean matchesReport(String url, String district, String mandal, String village, String service) {
         if (!official(url)) return false;
         URI uri = parse(url);
         String[] path = uri.getPath().split("/", -1);
         return path.length == 7 && "DashboradP".equalsIgnoreCase(path[1])
-                && "TLR".equalsIgnoreCase(path[2]) && path[3].matches("[0-9]+")
+                && service.equalsIgnoreCase(path[2]) && path[3].matches("[0-9]+")
                 && same(village, path[4]) && same(district, parameter(uri, "dist_name"))
                 && same(mandal, parameter(uri, "mand_name"));
     }

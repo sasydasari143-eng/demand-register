@@ -10,6 +10,45 @@
         }
         return controls;
     }
+    function controlName(control) {
+        return key(control.getAttribute('aria-label') || control.value || control.textContent || control.title);
+    }
+    function setReportNavigation(root) {
+        const doc = root.ownerDocument || root;
+        if (!doc.demandRegisterNavigation) {
+            doc.demandRegisterNavigation = true;
+            const selector = 'a, button, input[type=button], input[type=submit], [role=button]';
+            doc.addEventListener('click', event => {
+                const control = event.target.closest && event.target.closest(selector);
+                if (!control) return;
+                const name = controlName(control);
+                if (name !== 'exit' && name !== 'back') return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                if (name === 'back') doc.defaultView.location.href = 'demandregister://house-tax/back';
+            }, true);
+            const disableExit = () => {
+                for (const control of doc.querySelectorAll(selector)) {
+                    if (controlName(control) !== 'exit') continue;
+                    if (!control.hasAttribute('aria-disabled')) control.setAttribute('aria-disabled', 'true');
+                    if ('disabled' in control && !control.disabled) control.disabled = true;
+                    control.tabIndex = -1;
+                }
+            };
+            disableExit();
+            new MutationObserver(disableExit).observe(doc.documentElement, {childList: true, subtree: true});
+        }
+        for (const frame of doc.querySelectorAll('iframe, frame')) {
+            if (frame.contentDocument) setReportNavigation(frame.contentDocument);
+            if (!frame.demandRegisterNavigation) {
+                frame.demandRegisterNavigation = true;
+                frame.addEventListener('load', () => {
+                    if (frame.contentDocument) setReportNavigation(frame.contentDocument);
+                });
+            }
+        }
+    }
+    setReportNavigation(document);
     const selects = visibleSelects(document);
     const fields = [
         /^(district|dist)(name|id|code|s)?$/,

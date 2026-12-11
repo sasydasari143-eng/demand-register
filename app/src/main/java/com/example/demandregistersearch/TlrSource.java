@@ -33,13 +33,25 @@ final class TlrSource {
             + "var headers=[];for(var c of parents){var name=text(c);"
             + "if(c.colSpan===1)headers.push(name);"
             + "else for(var i=0;i<c.colSpan;i++)headers.push(name+' / '+children.shift());}"
-            + "var rows=Array.from(t.tBodies).flatMap(b=>Array.from(b.rows));var expected=rows.length;"
+            + "var rows=Array.from(t.tBodies).flatMap(b=>Array.from(b.rows));rows=rows.filter(r=>!(r.cells.length===1&&r.cells[0].colSpan>1));var expected=rows.length;"
             + "if(window.jQuery&&jQuery.fn.dataTable&&jQuery.fn.dataTable.isDataTable(t)){"
             + "var api=jQuery(t).DataTable();expected=api.page.info().recordsTotal;rows=api.rows().nodes().toArray();}"
             + "var facts=Array.from(document.querySelectorAll('span')).map(text)"
             + ".map(line=>{var split=line.indexOf(':');return split<0?[]:[line.slice(0,split).trim(),line.slice(split+1).trim()];})"
             + ".filter(pair=>pair.length===2&&pair[0].length<40);"
             + "return JSON.stringify({headers,rows:rows.map(r=>Array.from(r.cells).map(text)),expected,facts});})()";
+
+    private static final String READ_APPLICATION_REPORT = READ_REPORT.substring(0,
+            READ_REPORT.indexOf("var headings="))
+            + "var lines=Array.from(t.tHead.rows),grid=lines.map(()=>[]);"
+            + "lines.forEach((line,y)=>{let x=0;for(const cell of line.cells){"
+            + "while(grid[y][x]!==undefined)x++;"
+            + "for(let dy=0;dy<cell.rowSpan&&y+dy<lines.length;dy++)"
+            + "for(let dx=0;dx<cell.colSpan;dx++)grid[y+dy][x+dx]=cell;"
+            + "x+=cell.colSpan;}});"
+            + "var headers=Array.from({length:grid[0].length},(_,i)=>"
+            + "Array.from(new Set(grid.map(line=>line[i]))).filter(Boolean).map(text).join(' / '));"
+            + READ_REPORT.substring(READ_REPORT.indexOf("var rows="));
 
     interface Result {
         void accept(JSONObject report, String message);
@@ -55,6 +67,8 @@ final class TlrSource {
     private final String mandal;
     private final String village;
     private final String lgd;
+    private final String service;
+    private final String reportTitle;
     private final Result result;
     private boolean finished;
     private String directReport;
@@ -64,6 +78,17 @@ final class TlrSource {
     private int attempts;
 
     TlrSource(Context context, String district, String mandal, String village, String lgd, Result result) {
+        this(context, district, mandal, village, lgd, "TLR", result);
+    }
+
+    TlrSource(Context context, String district, String mandal, String village, String lgd, String service, Result result) {
+        this.service = service;
+        switch (service) {
+            case "BP": this.reportTitle = "Building Permission"; break;
+            case "AS": this.reportTitle = "House Tax Assessment"; break;
+            case "MP": this.reportTitle = "Mutation"; break;
+            default: this.reportTitle = "TLR";
+        }
         this.district = district;
         this.mandal = mandal;
         this.village = village;
@@ -97,8 +122,8 @@ final class TlrSource {
     }
 
     void start(String url) {
-        directReport = TlrRoute.matchesReport(url, district, mandal, village) ? url : null;
-        handler.postDelayed(() -> finish(null, "The official TLR report timed out. The saved report was kept."), 45000);
+        directReport = TlrRoute.matchesStage(url, 4, district, mandal, village, service) ? url : null;
+        handler.postDelayed(() -> finish(null, "The official " + reportTitle + " report timed out."), 45000);
         load(0, HOME);
     }
 
@@ -113,18 +138,18 @@ final class TlrSource {
     private void readPage(int current) {
         if (finished || current != generation) return;
         String url = web.getUrl();
-        if (!TlrRoute.matchesStage(url, stage, district, mandal, village)) {
+        if (!TlrRoute.matchesStage(url, stage, district, mandal, village, service)) {
             retryOrFinish();
             return;
         }
-        web.evaluateJavascript(stage == 4 ? READ_REPORT : READ_LINKS, reply -> {
+        web.evaluateJavascript(stage == 4 ? ("TLR".equals(service) ? READ_REPORT : READ_APPLICATION_REPORT) : READ_LINKS, reply -> {
             if (finished || current != generation) return;
             try {
                 Object decoded = new JSONTokener(reply).nextValue();
                 if (decoded instanceof String) {
                     if (stage == 4) {
                         JSONObject table = new JSONObject((String) decoded);
-                        if (verified(table, district, mandal, village, lgd)) {
+                        if (verified(table, district, mandal, village, lgd, service)) {
                             table.put("url", url);
                             finish(table, "");
                             return;
@@ -152,7 +177,7 @@ final class TlrSource {
             JSONArray link = links.getJSONArray(i);
             String url = link.getString(1);
             if (!TlrRoute.same(wanted, link.getString(0))
-                    || !TlrRoute.matchesStage(url, stage + 1, district, mandal, village)) continue;
+                    || !TlrRoute.matchesStage(url, stage + 1, district, mandal, village, service)) continue;
             if (unique != null && !unique.equals(url)) return null;
             unique = url;
         }
@@ -161,6 +186,11 @@ final class TlrSource {
 
     static boolean verified(JSONObject table, String district, String mandal, String village, String lgd)
             throws org.json.JSONException {
+        return verified(table, district, mandal, village, lgd, "TLR");
+    }
+
+    private static boolean verified(JSONObject table, String district, String mandal, String village, String lgd,
+            String serviceCode) throws org.json.JSONException {
         JSONArray headers = table.getJSONArray("headers");
         JSONArray rows = table.getJSONArray("rows");
         JSONArray facts = table.getJSONArray("facts");
@@ -179,8 +209,16 @@ final class TlrSource {
         for (int i = 0; i < rows.length(); i++) {
             JSONArray row = rows.getJSONArray(i);
             String serviceName = TlrRoute.key(row.optString(service));
+            boolean sameService = "BP".equals(serviceCode)
+                    ? "bp".equals(serviceName) || "buildingpermissions".equals(serviceName)
+                    : "MP".equals(serviceCode)
+                    ? "mp".equals(serviceName) || "mutationpermissions".equals(serviceName)
+                    : "AS".equals(serviceCode)
+                            ? "as".equals(serviceName) || "assessment".equals(serviceName)
+                                    || "housetaxassessment".equals(serviceName)
+                            : "tlr".equals(serviceName) || "tradelicenserenewal".equals(serviceName);
             if (row.length() != headers.length() || !TlrRoute.same(village, row.optString(gp))
-                    || (!"tlr".equals(serviceName) && !"tradelicenserenewal".equals(serviceName))
+                    || !sameService
                     || (lgdColumn >= 0 && !lgd.equals(row.optString(lgdColumn)))) return false;
         }
         return true;
@@ -209,12 +247,12 @@ final class TlrSource {
     private void retryOrFinish() {
         if (finished) return;
         if (stage == 4 && !triedDashboard) openDashboard();
-        else finish(null, "The official TLR report could not be reached or verified. The saved report was kept.");
+        else finish(null, "The official " + reportTitle + " report could not be reached or verified.");
     }
 
     private void openDashboard() {
         triedDashboard = true;
-        load(1, PORTAL);
+        load(1, PORTAL.replace("servtype=TLR", "servtype=" + service));
     }
 
     private void load(int nextStage, String url) {

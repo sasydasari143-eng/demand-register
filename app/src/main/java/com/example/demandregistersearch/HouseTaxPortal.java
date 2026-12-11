@@ -20,10 +20,12 @@ import java.util.Arrays;
 
 final class HouseTaxPortal extends WebView {
     static final String URL = "https://epanchayat.telangana.gov.in/houseTaxAssesseeDetails";
+    private static final String BACK_TO_REPORTS = "demandregister://house-tax/back";
     private int navigation;
     private boolean closed;
 
-    HouseTaxPortal(Context context, TextView status, String district, String mandal, String village) {
+    HouseTaxPortal(Context context, TextView status, TextView searchAgain, Runnable back,
+            String district, String mandal, String village) {
         super(context);
         String script = readAutofill(context);
         String profile = new JSONArray(Arrays.asList(district, mandal, village)).toString();
@@ -39,13 +41,24 @@ final class HouseTaxPortal extends WebView {
         getSettings().setSupportMultipleWindows(false);
         setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return !TlrRoute.official(request.getUrl().toString());
+                String target = request.getUrl().toString();
+                if (BACK_TO_REPORTS.equals(target) && TlrRoute.official(view.getUrl())) {
+                    post(() -> { if (!closed) back.run(); });
+                    return true;
+                }
+                return !TlrRoute.official(target);
+            }
+
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                navigation++;
+                searchAgain.setEnabled(false);
             }
 
             @Override public void onPageFinished(WebView view, String url) {
                 if (closed || !TlrRoute.official(url) || !url.equals(view.getUrl())) return;
+                PanchayatReportStyle.applyPortalHeadings(view);
                 int page = ++navigation;
-                autofill(script, profile, status, page, 0);
+                autofill(script, profile, status, searchAgain, page, 0);
             }
 
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -53,23 +66,26 @@ final class HouseTaxPortal extends WebView {
                 navigation++;
                 status.setVisibility(View.VISIBLE);
                 status.setText("The official House Tax portal could not be loaded.");
+                searchAgain.setEnabled(true);
                 setVisibility(View.INVISIBLE);
             }
         });
     }
 
-    private void autofill(String script, String profile, TextView status, int page, int attempt) {
+    private void autofill(String script, String profile, TextView status, TextView searchAgain, int page, int attempt) {
         if (closed || page != navigation || !TlrRoute.official(getUrl())) return;
         evaluateJavascript(script + "(" + profile + ")", result -> {
             if (closed || page != navigation) return;
             if ("\"ready\"".equals(result) || ("\"no-form\"".equals(result) && isShown())) {
                 status.setVisibility(View.GONE);
+                searchAgain.setEnabled(true);
                 setVisibility(View.VISIBLE);
             } else if (attempt < 39 && script.length() > 0) {
-                postDelayed(() -> autofill(script, profile, status, page, attempt + 1), 500);
+                postDelayed(() -> autofill(script, profile, status, searchAgain, page, attempt + 1), 500);
             } else {
                 status.setVisibility(View.VISIBLE);
                 status.setText("Could not match your GP profile to the official search form.");
+                searchAgain.setEnabled(true);
                 setVisibility(View.INVISIBLE);
             }
         });

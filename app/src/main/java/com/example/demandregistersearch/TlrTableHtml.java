@@ -8,16 +8,40 @@ final class TlrTableHtml {
     private TlrTableHtml() {}
 
     static String render(List<String> headers, List<List<String>> rows) {
+        return render(headers, rows, false, true);
+    }
+
+    static String renderBlue(List<String> headers, List<List<String>> rows) {
+        return render(headers, rows, true, false);
+    }
+
+    static String renderBlueWithTotals(List<String> headers, List<List<String>> rows) {
+        return render(headers, rows, true, true);
+    }
+
+    private static String render(List<String> headers, List<List<String>> rows, boolean blue, boolean showTotals) {
+        String palette = blue
+                ? "body{background:#edf5ff;color:#132f55}"
+                    + "th,td{border-color:#acc5e8}"
+                    + "th{position:sticky;top:0;background:#174887;color:#fff}"
+                    + "tr.totals td{font-weight:bold;background:#d7e8ff}"
+                    + "tbody tr:nth-child(odd){background:#fff}"
+                    + "tbody tr:nth-child(even){background:#e5f0ff}"
+                : "body{color:#19382c}th{background:#dfede5}"
+                    + "tr.totals td{font-weight:bold;background:#edf5ef}";
         StringBuilder page = new StringBuilder("<!doctype html><html><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=5'>"
-                + "<style>body{font:14px sans-serif;color:#19382c;margin:4px}table{border-collapse:collapse}"
-                + "th,td{padding:8px;border:1px solid #a6b7af;min-width:85px}"
-                + "th{background:#dfede5;text-align:left}tr.totals td{font-weight:bold;background:#edf5ef}"
-                + "*{user-select:none}</style></head><body><table><thead><tr>");
+                + "<style>body{font:14px sans-serif;margin:4px}table{border-collapse:collapse}"
+                + "th,td{padding:8px;border:1px solid #a6b7af;min-width:85px}th{text-align:left}"
+                + palette + "*{user-select:none}</style></head><body><table><thead><tr>");
         for (String header : headers) page.append("<th>").append(escape(header)).append("</th>");
-        page.append("</tr><tr class='totals'>");
-        for (String value : totals(headers, rows)) page.append("<td>").append(escape(value)).append("</td>");
-        page.append("</tr></thead><tbody>");
+        page.append("</tr>");
+        if (showTotals) {
+            page.append("<tr class='totals'>");
+            for (String value : totals(headers, rows)) page.append("<td>").append(escape(value)).append("</td>");
+            page.append("</tr>");
+        }
+        page.append("</thead><tbody>");
         for (List<String> row : rows) {
             page.append("<tr>");
             for (String cell : row) page.append("<td>").append(escape(cell)).append("</td>");
