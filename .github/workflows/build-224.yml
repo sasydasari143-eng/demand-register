@@ -25,6 +25,6 @@ jobs:
           bash gradlew --no-daemon assembleRelease
       - uses: actions/upload-artifact@v4
         with:
-          name: demand-register-2.2.3-firebase-unsigned
+          name: demand-register-2.2.4-firebase-unsigned
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
