@@ -1,5 +1,5 @@
 name: Build Demand Register 2.2.3
-on: push
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:

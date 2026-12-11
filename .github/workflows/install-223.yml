@@ -1,0 +1,37 @@
+name: Verify Demand Register 2.2.3 upgrade
+on:
+  push:
+    paths:
+      - .github/workflows/install-223.yml
+permissions:
+  contents: write
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download both release APKs
+        run: |
+          gh release download v2.2.2 --repo "$GITHUB_REPOSITORY" --pattern DemandRegister-2.2.2.apk
+          gh release download v2.2.3 --repo "$GITHUB_REPOSITORY" --pattern DemandRegister-2.2.3.apk
+      - name: Verify upgrade on Android
+        run: |
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager --install emulator "$image"
+          echo no | avdmanager create avd --force --name demand-register --package "$image"
+          "$ANDROID_HOME/emulator/emulator" -avd demand-register -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect > emulator.log 2>&1 &
+          if ! timeout 240 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'; then
+            tail -80 emulator.log
+            exit 1
+          fi
+          package=com.example.demandregistersearch
+          adb install DemandRegister-2.2.2.apk
+          adb shell dumpsys package "$package" | grep 'versionName=2.2.2'
+          adb install -r DemandRegister-2.2.3.apk
+          adb shell dumpsys package "$package" | grep 'versionName=2.2.3'
+          adb shell am start -W -n "$package/.MainActivity"
+          sleep 3
+          adb shell pidof "$package"
