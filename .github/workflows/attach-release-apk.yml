@@ -1,4 +1,4 @@
-name: Attach signed APK to v2.2.3
+name: Attach signed APK to v2.2.4
 on:
   push:
     branches: [release-apks]
@@ -7,7 +7,7 @@ permissions:
   contents: write
 jobs:
   attach:
-    if: github.repository == 'sasydasari143-eng/demand-register' && github.event.before == 'fc184e4926d7c6282a3708f35c7dbcf2bbf06dde'
+    if: github.repository == 'sasydasari143-eng/demand-register' && github.event.before == 'edfdd58f6b6203dd3cf6d64f873acc6d7503e744'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -16,13 +16,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          file='DemandRegister-2.2.3-Release.apk'
-          sha='005d42782492f7473576cb4ab472d32225a30c6387ce5f3973bd12dadd84a818'
+          file='DemandRegister-2.2.4-Release.apk'
+          sha='6ec2a11d01c64e9037149bd6784c88737b54606bc08eeddfdf53e8961a42f0e9'
           git init -q
-          git fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" 5eaf9f5d8d334b24c90501930eb38671174ecbe8
+          git fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" edfdd58f6b6203dd3cf6d64f873acc6d7503e744
           git show "FETCH_HEAD:$file" > "$file"
           echo "$sha  $file" | sha256sum -c -
-          gh release upload v2.2.3 "$file" --repo "$GITHUB_REPOSITORY"
+          gh release upload v2.2.4 "$file" --repo "$GITHUB_REPOSITORY"
           mkdir check
-          gh release download v2.2.3 -p "$file" -D check --repo "$GITHUB_REPOSITORY"
+          gh release download v2.2.4 -p "$file" -D check --repo "$GITHUB_REPOSITORY"
           echo "$sha  check/$file" | sha256sum -c -
