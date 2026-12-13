@@ -84,7 +84,7 @@ final class UpdatePrompt {
                 offerCachedRelease(manual);
             } else if (showResult) {
                 if (failed) {
-                    showMessage("Update check unavailable", "Could not reach GitHub. Please try again.");
+                    showMessage("Update check unavailable", "Could not find a matching Release APK on GitHub. Please try again later.");
                 } else {
                     showMessage("You are up to date",
                             "Installed version: " + ReleaseUpdates.installedVersion(activity));
@@ -119,7 +119,8 @@ final class UpdatePrompt {
                     .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, filename);
             long id = downloads.enqueue(request);
             preferences.edit().putLong(DOWNLOAD_ID, id).putString(DOWNLOAD_VERSION, release.tag)
-                    .putString(DOWNLOAD_FILENAME, filename).apply();
+                    .putString(DOWNLOAD_FILENAME, filename)
+                    .putString("release_download_url", release.downloadUrl).apply();
             Toast.makeText(activity, "Downloading update…", Toast.LENGTH_SHORT).show();
             handler.post(monitor);
         } catch (RuntimeException e) {
@@ -137,7 +138,8 @@ final class UpdatePrompt {
         if (!resumed || id < 0) return false;
 
         String version = preferences.getString(DOWNLOAD_VERSION, "");
-        if (ReleaseUpdates.compareVersions(version, ReleaseUpdates.installedVersion(activity)) <= 0) {
+        if (!ReleaseUpdates.isReleaseUrl(version, preferences.getString("release_download_url", ""))
+                || ReleaseUpdates.compareVersions(version, ReleaseUpdates.installedVersion(activity)) <= 0) {
             clearDownload(id);
             return false;
         }
@@ -170,7 +172,8 @@ final class UpdatePrompt {
     }
 
     private void clearDownload(long id) {
-        preferences.edit().remove(DOWNLOAD_ID).remove(DOWNLOAD_VERSION).remove(DOWNLOAD_FILENAME).apply();
+        preferences.edit().remove(DOWNLOAD_ID).remove(DOWNLOAD_VERSION).remove(DOWNLOAD_FILENAME)
+                .remove("release_download_url").apply();
         downloads.remove(id);
     }
 

@@ -13,7 +13,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -28,9 +27,6 @@ import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -40,8 +36,6 @@ public final class ReleaseUpdates extends JobService {
     static final String LAST_CHECK = "last_check";
     static final String OPEN_UPDATE = "com.example.demandregistersearch.OPEN_UPDATE";
     private static final long CHECK_INTERVAL = TimeUnit.DAYS.toMillis(1);
-    private static final Pattern APK_VERSION = Pattern.compile(
-            "DemandRegister[-_](?:v)?([0-9]+(?:\\.[0-9]+)*)\\.apk", Pattern.CASE_INSENSITIVE);
     private static final String CHANNEL = "release_updates";
     private static final int UPDATE_JOB = 7100;
     private static final int UPDATE_NOTIFICATION = 7101;
@@ -81,8 +75,14 @@ public final class ReleaseUpdates extends JobService {
         SharedPreferences preferences = preferences(context);
         String version = preferences.getString("available_version", "");
         String url = preferences.getString("available_url", "");
-        return !url.isEmpty() && compareVersions(version, installedVersion(context)) > 0
+        return isReleaseUrl(version, url) && compareVersions(version, installedVersion(context)) > 0
                 ? new Release(version, url) : null;
+    }
+
+    static boolean isReleaseUrl(String version, String url) {
+        return version.matches("[0-9]+(?:\\.[0-9]+)*")
+                && (url.equals(releaseUrl("v" + version)) || url.equals(releaseUrl(version))
+                || url.equals(releaseUrl("V" + version)));
     }
 
     static boolean checkDue(Context context) {
@@ -166,40 +166,33 @@ public final class ReleaseUpdates extends JobService {
         }
     }
 
+    static String releaseUrl(String tag) {
+        if (!tag.matches("[vV]?[0-9]+(?:\\.[0-9]+)*")) return null;
+        String version = tag.replaceFirst("^[vV]", "");
+        return "https://github.com/" + REPOSITORY + "/releases/download/" + tag
+                + "/DemandRegister-" + version + "-Release.apk";
+    }
+
     static Release downloadableUpdate(JSONObject metadata, String installed) throws Exception {
         if (metadata.optBoolean("draft") || metadata.optBoolean("prerelease")) return null;
-        String tag = metadata.getString("tag_name");
-        String tagVersion = tag.matches("[vV]?[0-9]+(?:\\.[0-9]+)*") ? tag : null;
+        String tag = metadata.optString("tag_name");
+        String url = releaseUrl(tag);
+        if (url == null) return null;
+        String version = tag.replaceFirst("^[vV]", "");
+        if (compareVersions(version, installed) <= 0) return null;
+        String name = url.substring(url.lastIndexOf('/') + 1);
         JSONArray assets = metadata.optJSONArray("assets");
-        if (assets == null) return null;
-
-        Release fallback = null;
-        int fallbackCount = 0;
-        for (int i = 0; i < assets.length(); i++) {
-            JSONObject asset = assets.getJSONObject(i);
-            String name = asset.getString("name");
-            String url = asset.optString("browser_download_url");
-            String expectedUrl = "https://github.com/" + REPOSITORY + "/releases/download/"
-                    + Uri.encode(tag) + "/" + Uri.encode(name);
-            if (!"uploaded".equals(asset.optString("state")) || !expectedUrl.equals(url)
-                    || !name.toLowerCase(Locale.ROOT).endsWith(".apk")) continue;
-
-            Matcher apkVersion = APK_VERSION.matcher(name);
-            if (apkVersion.matches()) {
-                String version = apkVersion.group(1);
-                if (compareVersions(version, installed) > 0
-                        && (tagVersion == null || compareVersions(version, tagVersion) == 0)) {
+        if (assets != null) {
+            for (int i = 0; i < assets.length(); i++) {
+                JSONObject asset = assets.optJSONObject(i);
+                if (asset != null && "uploaded".equals(asset.optString("state"))
+                        && name.equals(asset.optString("name"))
+                        && url.equals(asset.optString("browser_download_url"))) {
                     return new Release(version, url);
                 }
-                continue;
-            }
-            if (tagVersion != null && compareVersions(tagVersion, installed) > 0) {
-                // A single APK can also be published with a version-independent name.
-                fallbackCount++;
-                fallback = new Release(tagVersion, url);
             }
         }
-        return fallbackCount == 1 ? fallback : null;
+        throw new IOException("Release APK unavailable");
     }
 
     static int compareVersions(String first, String second) {
