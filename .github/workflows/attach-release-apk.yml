@@ -7,7 +7,7 @@ permissions:
   contents: write
 jobs:
   attach:
-    if: github.repository == 'sasydasari143-eng/demand-register' && github.event.before == '5eaf9f5d8d334b24c90501930eb38671174ecbe8'
+    if: github.repository == 'sasydasari143-eng/demand-register' && github.event.before == 'fc184e4926d7c6282a3708f35c7dbcf2bbf06dde'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -18,7 +18,9 @@ jobs:
           set -euo pipefail
           file='DemandRegister-2.2.3-Release.apk'
           sha='005d42782492f7473576cb4ab472d32225a30c6387ce5f3973bd12dadd84a818'
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$file?ref=5eaf9f5d8d334b24c90501930eb38671174ecbe8" > "$file"
+          git init -q
+          git fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" 5eaf9f5d8d334b24c90501930eb38671174ecbe8
+          git show "FETCH_HEAD:$file" > "$file"
           echo "$sha  $file" | sha256sum -c -
           gh release upload v2.2.3 "$file" --repo "$GITHUB_REPOSITORY"
           mkdir check
