@@ -1,0 +1,55 @@
+name: Clean Gradle build v2.2.5
+on:
+  push:
+    branches: [release-apks]
+    paths: ['.github/workflows/gradle-225.yml']
+permissions:
+  contents: read
+jobs:
+  assemble:
+    if: github.event.before == '444e82a4ac166fa863220947e1116758e89630f3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ca6c88c52f2206deba28f8d82d607b03dec006fd
+          persist-credentials: false
+      - name: Restore only Android client settings, then compile all sources
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/sasydasari143-eng/demand-register/releases/download/v2.2.5/DemandRegister-2.2.5-Release.apk -o "$RUNNER_TEMP/client.apk"
+          echo "7e32d6d98b4739bc100b4aed7973e8fe22367d25722f462212e93821efc65a99  $RUNNER_TEMP/client.apk" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump resources "$RUNNER_TEMP/client.apk" > "$RUNNER_TEMP/res"
+          python3 - <<'PY'
+          import re, os, pathlib, xml.etree.ElementTree as ET
+          data=pathlib.Path(os.environ['RUNNER_TEMP'],'res').read_text()
+          root=ET.Element('resources')
+          for name in 'gcm_defaultSenderId google_api_key google_app_id google_crash_reporting_api_key google_storage_bucket project_id'.split():
+              value=re.search(r'string/'+name+r'\s+\(\) "([^"]+)"',data).group(1)
+              ET.SubElement(root,'string',name=name,translatable='false').text=value
+          ET.ElementTree(root).write('app/src/main/res/values/client_config.xml')
+          PY
+          rm "$RUNNER_TEMP/client.apk" "$RUNNER_TEMP/res"
+          rm -f gradle/gradle-daemon-jvm.properties
+          bash gradlew --no-daemon --no-build-cache clean :app:assembleRelease
+      - name: Encrypt APK for offline signing
+        run: |
+          set -euo pipefail
+          echo 'LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQm9qQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FZOEFNSUlCaWdLQ0FZRUE4V3BTS05meDRpRy8zK1VaZzlWcQpxQWIxTEVyYUlPUFNPMjFmWE9OVHN3TUYvYWJYOHpPK2FCUXFMQkZzallzb0Z1TmhjaHFPYXVDUTZ3THhuRDJaCmMvaHllTEg0RVFKSk1OVk1xQkR3OWFTa084UzRIOTI3ZXFHUkR3R09KbFZGbEp3UW9VOTBPeEdqWktyT2xEU3IKVjNpYzNmQWRNVCsxbDVqaGFyZlF1d2twZVFPb0lOZ2NBMThxdE5KMXBLd2wwcjdsamNWNkthVFZHQUowbEczRwpHNzR1OGRrdlJTOHNQM1YyZFk1VHFRRE1zWEdrbWZxZlRtMng5VDBHaUdVdXhuUFFWWlFHa0twMWtaaVBxV015CkVzdmZWY1JRTko0bko2MkgzamNDTnFYNUd1UTNuK3l2TlNlSEZPUlI1Um9jcmFKV1BPdGFJSEFIaDg1TnR6c1EKS3I1dGhhdE5qRklyRjA4Z2dwNHpaVjhxVDMyY0xkQ2ZQYzloWEtxQ0pYVkJRamJEcEs2STFTK0R6TGkwdjNjQgp2Yk84Z0xiU3I2TFFGVVNiVUFURDgrUDVpekxLMDBObWdBeDRWMUlmSFBKdTRsdElFbnFWSUZSWlRqcEFJVkhlCmF3OWFwLzJFaHBuNFRQNGtyTUlrQVV1b2tEanNWUEJ0SjVwUEdoNTl4TWdEQWdNQkFBRT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==' | base64 -d > transfer.pub
+          python3 - <<'PY'
+          import os,pathlib,subprocess,hashlib
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          b=pathlib.Path('app/build/outputs/apk/release/app-release-unsigned.apk').read_bytes()
+          print(hashlib.sha256(b).hexdigest())
+          key=os.urandom(32)
+          nonce=os.urandom(12)
+          wrapped=subprocess.check_output(['openssl','pkeyutl','-encrypt','-pubin','-inkey','transfer.pub','-pkeyopt','rsa_padding_mode:oaep','-pkeyopt','rsa_oaep_md:sha256'],input=key)
+          pathlib.Path('build.enc').write_bytes(wrapped+nonce+AESGCM(key).encrypt(nonce,b,None))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-225
+          path: build.enc
+          retention-days: 1
+          if-no-files-found: error
