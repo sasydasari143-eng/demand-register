@@ -1,4 +1,4 @@
-name: Attach signed APK to v2.2.4
+name: Publish signed DemandRegister 2.2.5
 on:
   push:
     branches: [release-apks]
@@ -6,23 +6,28 @@ on:
 permissions:
   contents: write
 jobs:
-  attach:
-    if: github.repository == 'sasydasari143-eng/demand-register' && github.event.before == 'edfdd58f6b6203dd3cf6d64f873acc6d7503e744'
+  publish:
+    if: github.repository == 'sasydasari143-eng/demand-register' && github.event.before == 'faa3ce2480d02feb11c88791dc1d95167f1a6176'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify APK and attach without overwriting existing assets
+      - name: Verify signed APK and publish the matching version
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          file='DemandRegister-2.2.4-Release.apk'
-          sha='6ec2a11d01c64e9037149bd6784c88737b54606bc08eeddfdf53e8961a42f0e9'
+          file='DemandRegister-2.2.5-Release.apk'
+          sha='7e32d6d98b4739bc100b4aed7973e8fe22367d25722f462212e93821efc65a99'
           git init -q
-          git fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" edfdd58f6b6203dd3cf6d64f873acc6d7503e744
+          git fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" faa3ce2480d02feb11c88791dc1d95167f1a6176
           git show "FETCH_HEAD:$file" > "$file"
           echo "$sha  $file" | sha256sum -c -
-          gh release upload v2.2.4 "$file" --repo "$GITHUB_REPOSITORY"
+          gh release create v2.2.5 "$file" --target ca6c88c52f2206deba28f8d82d607b03dec006fd --title "Demand Register 2.2.5" --latest --notes 'Check for Update now selects only the matching -Release.apk from the latest GitHub release. Debug APKs are ignored. If no matching release file is available, the download stops. Older cached update links are also checked. 
+
+          Install this signed APK manually once to enable the new updater. Existing release-signed installations can update in place. If you have a debug-signed build, back up your data before switching.
+
+          SHA-256: 7e32d6d98b4739bc100b4aed7973e8fe22367d25722f462212e93821efc65a99'
           mkdir check
-          gh release download v2.2.4 -p "$file" -D check --repo "$GITHUB_REPOSITORY"
+          gh release download v2.2.5 -p "$file" -D check
           echo "$sha  check/$file" | sha256sum -c -
