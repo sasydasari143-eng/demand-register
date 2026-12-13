@@ -1,0 +1,26 @@
+name: Attach signed APK to v2.2.3
+on:
+  push:
+    branches: [release-apks]
+    paths: ['.github/workflows/attach-release-apk.yml']
+permissions:
+  contents: write
+jobs:
+  attach:
+    if: github.repository == 'sasydasari143-eng/demand-register' && github.event.before == '5eaf9f5d8d334b24c90501930eb38671174ecbe8'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify APK and attach without overwriting existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          file='DemandRegister-2.2.3-Release.apk'
+          sha='005d42782492f7473576cb4ab472d32225a30c6387ce5f3973bd12dadd84a818'
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$file?ref=5eaf9f5d8d334b24c90501930eb38671174ecbe8" > "$file"
+          echo "$sha  $file" | sha256sum -c -
+          gh release upload v2.2.3 "$file" --repo "$GITHUB_REPOSITORY"
+          mkdir check
+          gh release download v2.2.3 -p "$file" -D check --repo "$GITHUB_REPOSITORY"
+          echo "$sha  check/$file" | sha256sum -c -
