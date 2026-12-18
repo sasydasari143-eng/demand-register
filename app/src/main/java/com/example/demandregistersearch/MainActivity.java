@@ -904,8 +904,14 @@ public class MainActivity extends Activity {
         back.setGravity(Gravity.CENTER);
         back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
         header.addView(back,new LinearLayout.LayoutParams(dp(46),dp(46)));
-        addGreenHeader(header, section == null ? "మెనూ" : section.title);
-        page.addView(header);
+        if (section == MenuSection.EPANCHAYAT_REPORTS) {
+            ReportMenuDesign design = new ReportMenuDesign(this, darkTheme);
+            page.setBackgroundColor(design.pageColor(false));
+            page.addView(design.header(section.title, reportPlace(), false, this::onBackPressed));
+        } else {
+            addGreenHeader(header, section == null ? "మెనూ" : section.title);
+            page.addView(header);
+        }
         back.setContentDescription("వెనక్కి");
         back.setOnClickListener(v -> onBackPressed());
 
@@ -936,14 +942,7 @@ public class MainActivity extends Activity {
                 case SETTINGS: addSettingsMenu(panel); break;
                 case ERROR_REPORT: addErrorReportMenu(panel, page); break;
                 case EPANCHAYAT_REPORTS:
-                    addMenuTile(panel, MenuSection.TLR);
-                    addMenuTile(panel, MenuSection.LAYOUT);
-                    addMenuTile(panel, MenuSection.MUTATION);
-                    addMenuTile(panel, MenuSection.ASSESSMENT);
-                    addMenuTile(panel, MenuSection.BUILDING_PERMISSION);
-                    addMenuTile(panel, MenuSection.EPMIS);
-                    addMenuTile(panel, MenuSection.HOUSE_TAX);
-                    addMenuTile(panel, MenuSection.JALASIRI);
+                    addPanchayatGrid(panel);
                     break;
                 case TLR:
                 case LAYOUT: addDashboardReport(panel, section); break;
@@ -1036,6 +1035,37 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String reportPlace() {
+        String district = prefs.getString(PROFILE_DISTRICT, "").trim();
+        String mandal = prefs.getString(PROFILE_MANDAL, "").trim();
+        if (district.isEmpty()) return mandal;
+        return mandal.isEmpty() ? district : district + " · " + mandal;
+    }
+
+    private void addPanchayatGrid(LinearLayout panel) {
+        ReportMenuDesign design = new ReportMenuDesign(this, darkTheme);
+        MenuSection[] sections = {MenuSection.TLR, MenuSection.MUTATION, MenuSection.LAYOUT,
+                MenuSection.ASSESSMENT, MenuSection.BUILDING_PERMISSION, MenuSection.EPMIS,
+                MenuSection.HOUSE_TAX, MenuSection.JALASIRI};
+        int[] icons = {R.drawable.report_shop, R.drawable.report_mutation, R.drawable.report_layout,
+                R.drawable.report_home, R.drawable.report_building, R.drawable.report_epmis,
+                R.drawable.report_person, R.drawable.report_water};
+        String[] names = {"Trade License (TLR)", "Mutation Report", "Layout Report", "House Tax Assessment",
+                "Building Permission", "EPMIS Report", "House Tax Assessee Details", "Jalasiri Works Entry"};
+        panel.setPadding(dp(7), dp(4), dp(7), dp(12));
+        for (int i = 0; i < sections.length; i += 2) {
+            LinearLayout row = new LinearLayout(this);
+            row.setBaselineAligned(false);
+            for (int j = i; j < i + 2; j++) {
+                MenuSection section = sections[j];
+                LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, -1, 1);
+                cell.setMargins(dp(3), dp(3), dp(3), dp(3));
+                row.addView(design.tile(names[j], icons[j], () -> showMenu(section)), cell);
+            }
+            panel.addView(row);
+        }
+    }
+
     private void openLabourAttendance() {
         LinearLayout panel = openReportPage("Labour Attendance", this::showMenu, true, true);
         String profile = tlrProfile();
@@ -1047,21 +1077,12 @@ public class MainActivity extends Activity {
         }
         try {
             AttendanceReports reports = new AttendanceReports(this, prefs.getString(PROFILE_STATE, "Telangana"), profile, darkTheme);
-            reports.setVisibility(View.GONE);
-            Runnable parentBack = this::showMenu;
-            TextView entry = addMenuItem(panel, "Labour Daily Attendance", () -> {});
-            entry.setTextColor(panchayatHeadingColor());
-            entry.setTypeface(null, android.graphics.Typeface.BOLD);
-            entry.setOnClickListener(v -> {
-                entry.setVisibility(View.GONE);
-                reports.setVisibility(View.VISIBLE);
-                reports.showSelectedReport();
-                reportBack = () -> {
-                    reports.setVisibility(View.GONE);
-                    entry.setVisibility(View.VISIBLE);
-                    reportBack = parentBack;
-                };
-            });
+            reportBack = new Runnable() {
+                @Override public void run() {
+                    if (reports.returnToLevels()) reportBack = this;
+                    else showMenu();
+                }
+            };
             panel.addView(reports);
         } catch (IOException error) {
             panel.addView(label("Could not open Labour Daily Attendance.",
@@ -2106,16 +2127,18 @@ public class MainActivity extends Activity {
         goBack.setGravity(Gravity.CENTER);
         heading.addView(goBack, new LinearLayout.LayoutParams(dp(44), dp(44)));
         goBack.setOnClickListener(v -> onBackPressed());
-        if (panchayatReport && "Labour Attendance".equals(title)) {
-            TextView headingTitle = label(title, 20, panchayatHeadingColor(), true);
-            heading.addView(headingTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        boolean labour = panchayatReport && "Labour Attendance".equals(title);
+        if (labour) {
+            ReportMenuDesign design = new ReportMenuDesign(this, darkTheme);
+            page.setBackgroundColor(design.pageColor(true));
+            page.addView(design.header(title, reportPlace(), true, this::onBackPressed));
         } else if (panchayatReport) {
             addGreenHeader(heading, title);
         } else {
             TextView headingTitle = label(title, 19, 0xff194b34, true);
             heading.addView(headingTitle, new LinearLayout.LayoutParams(0, -2, 1));
         }
-        page.addView(heading);
+        if (!labour) page.addView(heading);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(14), dp(8), dp(14), dp(14));

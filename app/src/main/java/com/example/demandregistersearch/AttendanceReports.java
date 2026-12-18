@@ -44,7 +44,8 @@ final class AttendanceReports extends LinearLayout {
     private final TextView result;
     private final Button chooseGp;
     private final String script;
-    private final Button[] reports = new Button[TITLES.length];
+    private final LinearLayout levels;
+    private final LinearLayout detail;
     private final JSONObject[] reportsByLevel = new JSONObject[3];
     private String loadError = "";
     private List<String> dates = new ArrayList<>();
@@ -76,18 +77,32 @@ final class AttendanceReports extends LinearLayout {
             script = new String(output.toByteArray(), StandardCharsets.UTF_8);
         }
         setOrientation(VERTICAL);
-        TextView profileView = new TextView(activity);
-        profileView.setText(styledHeading("GP Profile", "\n" + areas[0] + " • " + areas[1] + " • " + areas[2] + " • " + areas[3]));
-        profileView.setTextColor(textColor);
-        profileView.setTypeface(null, android.graphics.Typeface.BOLD);
-        addView(profileView);
-
+        ReportMenuDesign design = new ReportMenuDesign(activity, darkTheme);
+        detail = new LinearLayout(activity);
+        levels = new LinearLayout(activity);
+        levels.setOrientation(VERTICAL);
+        levels.addView(design.attendanceBand("Labour Daily Attendance"));
+        for (int i = 0; i < TITLES.length; i++) {
+            final int index = i;
+            LayoutParams params = new LayoutParams(-1, -2);
+            params.topMargin = design.dp(9);
+            levels.addView(design.area(TITLES[i], areas[i], () -> {
+                levels.setVisibility(GONE);
+                detail.setVisibility(VISIBLE);
+                selectReport(index);
+            }), params);
+        }
+        addView(levels);
+        detail.setOrientation(VERTICAL);
+        detail.setVisibility(GONE);
+        addView(detail);
+        detail.addView(design.attendanceBand("Labour Daily Attendance"));
         LinearLayout filters = new LinearLayout(activity);
         dateButton = addButton(filters, "Attendance date", () -> selectFilter("Attendance date", dates, value -> {
             date = value;
             load(level);
         }));
-        addView(filters);
+        detail.addView(filters);
         Button skillButton = new Button(activity);
         skillButton.setText(skill);
         skillButton.setTextColor(headingColor);
@@ -98,35 +113,26 @@ final class AttendanceReports extends LinearLayout {
                     skillButton.setText(skill);
                     load(level);
                 }).show());
-        addView(skillButton);
-        for (int row = 0; row < 2; row++) {
-            LinearLayout buttons = new LinearLayout(activity);
-            for (int column = 0; column < 2; column++) {
-                int index = row * 2 + column;
-                reports[index] = addButton(buttons, TITLES[index], () -> selectReport(index));
-            }
-            addView(buttons);
-        }
-
+        detail.addView(skillButton);
         result = new TextView(activity);
         result.setTextSize(16);
         result.setTextColor(textColor);
         result.setTypeface(null, android.graphics.Typeface.BOLD);
         result.setPadding(0, 16, 0, 16);
-        addView(result);
+        detail.addView(result);
         chooseGp = new Button(activity);
         chooseGp.setText("Select Gram Panchayat");
         chooseGp.setTextColor(headingColor);
         chooseGp.setTypeface(null, android.graphics.Typeface.BOLD);
         chooseGp.setVisibility(GONE);
         chooseGp.setOnClickListener(v -> showGpChoices(names(panchayats)));
-        addView(chooseGp);
+        detail.addView(chooseGp);
         Button refresh = new Button(activity);
         refresh.setText("Refresh");
         refresh.setTextColor(headingColor);
         refresh.setTypeface(null, android.graphics.Typeface.BOLD);
         refresh.setOnClickListener(v -> load(level));
-        addView(refresh);
+        detail.addView(refresh);
 
         portal = new WebView(activity);
         portal.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -193,7 +199,6 @@ final class AttendanceReports extends LinearLayout {
         java.util.Arrays.fill(reportsByLevel, null);
         panchayats = new JSONArray();
         loadError = "";
-        updateReportSelection();
         stage = -2;
         chooseGp.setVisibility(GONE);
         result.setText("Loading attendance reports…");
@@ -204,21 +209,17 @@ final class AttendanceReports extends LinearLayout {
         poll(token);
     }
 
-    private void updateReportSelection() {
-        for (int i = 0; i < reports.length; i++) {
-            reports[i].setActivated(i == level);
-            reports[i].setTypeface(null, android.graphics.Typeface.BOLD);
-        }
-    }
-
-    void showSelectedReport() {
-        selectReport(level);
+    boolean returnToLevels() {
+        if (detail.getVisibility() != VISIBLE) return false;
+        closeDialog();
+        detail.setVisibility(GONE);
+        levels.setVisibility(VISIBLE);
+        return true;
     }
 
     private void selectReport(int target) {
         closeDialog();
         level = target;
-        updateReportSelection();
         chooseGp.setVisibility(GONE);
         if (level < reportsByLevel.length && reportsByLevel[level] != null) {
             showRow(reportsByLevel[level]);
@@ -298,7 +299,7 @@ final class AttendanceReports extends LinearLayout {
         if (stage == 3) {
             active = false;
             panchayats = rows;
-            if (level == 3 && isShown()) selectReport(3);
+            if (level == 3 && detail.isShown()) selectReport(3);
             return;
         }
         String name = exact(areas[stage], names(rows));
