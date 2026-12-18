@@ -68,8 +68,8 @@ public class MainActivity extends Activity {
     private static final int FIRST_STORAGE_PERMISSION = 4214;
     private static final int FIRST_NOTIFICATION_PERMISSION = 4215;
     private static final String PROFILE_LGD = "profile_lgd";
-    private TlrSource tlrSource;
-    private EpmisSource epmisSource;
+    private final OfficialReportPreload reportPreload = new OfficialReportPreload();
+    private String preloadProfile = "";
     private android.webkit.WebView tlrTableView;
     private android.webkit.WebView tlrDashboardView;
     private ReportData pendingReportExport;
@@ -85,6 +85,7 @@ public class MainActivity extends Activity {
     private static final String PROFILE_VILLAGE = "profile_village";
     private static final String PROFILE_MANDAL = "profile_mandal";
     private static final String PROFILE_DISTRICT = "profile_district";
+    private static final String PROFILE_STATE = "profile_state";
     private static final int SOURCE_EXCEL = 0;
     private static final int SOURCE_FIRESTORE = 1;
     private static final int SOURCE_ALL = 2;
@@ -134,6 +135,7 @@ public class MainActivity extends Activity {
         FIREBASE("ఫైర్‌బేస్ / ఫైర్‌స్టోర్"),
         ERROR_REPORT("Error Report"),
         EPANCHAYAT_REPORTS("e-Panchayat Reports"),
+        LABOUR_ATTENDANCE("Labour Attendance"),
         TLR("Trade License TLR Report"),
         MUTATION("Mutation Report"),
         ASSESSMENT("House Tax Assessment Report"),
@@ -564,6 +566,7 @@ public class MainActivity extends Activity {
         EditText village=addProfileField(form,"పనిచేసే గ్రామం పేరు","గ్రామం పేరు నమోదు చేయండి",prefs.getString(PROFILE_VILLAGE,""));
         EditText mandal=addProfileField(form,"పనిచేసే మండలం పేరు","మండలం పేరు నమోదు చేయండి",prefs.getString(PROFILE_MANDAL,""));
         EditText district=addProfileField(form,"పనిచేసే జిల్లా పేరు","జిల్లా పేరు నమోదు చేయండి",prefs.getString(PROFILE_DISTRICT,""));
+        EditText state=addProfileField(form,"రాష్ట్రం","రాష్ట్రం నమోదు చేయండి",prefs.getString(PROFILE_STATE,"Telangana"));
 
         EditText lgd=addProfileField(form,"LGD Code","Enter Gram Panchayat LGD code",prefs.getString(PROFILE_LGD,""));
         lgd.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
@@ -584,7 +587,10 @@ public class MainActivity extends Activity {
             if(villageName.isEmpty()){ village.setError("గ్రామం పేరు నమోదు చేయండి"); village.requestFocus(); return; }
             if(mandalName.isEmpty()){ mandal.setError("మండలం పేరు నమోదు చేయండి"); mandal.requestFocus(); return; }
             if(districtName.isEmpty()){ district.setError("జిల్లా పేరు నమోదు చేయండి"); district.requestFocus(); return; }
-            boolean saved=prefs.edit().putString(PROFILE_SECRETARY,secretaryName).putString(PROFILE_VILLAGE,villageName)
+            String stateName = state.getText().toString().trim();
+            if(stateName.isEmpty()){ state.setError("రాష్ట్రం నమోదు చేయండి"); state.requestFocus(); return; }
+            boolean saved=prefs.edit().putString(PROFILE_STATE,stateName)
+                    .putString(PROFILE_SECRETARY,secretaryName).putString(PROFILE_VILLAGE,villageName)
                     .putString(PROFILE_MANDAL,mandalName).putString(PROFILE_DISTRICT,districtName)
                     .putString(PROFILE_LGD,lgd.getText().toString().trim()).commit();
             if(!saved){ Toast.makeText(this,"వివరాలు సేవ్ కాలేదు. మళ్లీ ప్రయత్నించండి.",Toast.LENGTH_LONG).show(); return; }
@@ -699,7 +705,25 @@ public class MainActivity extends Activity {
 
         status = label("",13,Color.rgb(95,105,100),false); status.setPadding(dp(18),dp(3),dp(18),dp(8)); status.setVisibility(View.GONE); root.addView(status);
         ScrollView scroll = new ScrollView(this); results = new LinearLayout(this); results.setOrientation(LinearLayout.VERTICAL); results.setPadding(dp(14),dp(4),dp(14),dp(20)); scroll.addView(results);
-        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        FrameLayout searchBody = new FrameLayout(this);
+        ImageView watermark = new ImageView(this);
+        watermark.setImageResource(R.drawable.telangana_emblem);
+        watermark.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        watermark.setAlpha(darkTheme ? 0.15f : 0.10f);
+        watermark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        searchBody.addView(watermark, new FrameLayout.LayoutParams(dp(184), dp(184), Gravity.CENTER));
+        searchBody.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        results.setOnHierarchyChangeListener(new android.view.ViewGroup.OnHierarchyChangeListener() {
+            @Override public void onChildViewAdded(View parent, View child) {
+                watermark.setVisibility(View.INVISIBLE);
+            }
+
+            @Override public void onChildViewRemoved(View parent, View child) {
+                watermark.setVisibility(((android.view.ViewGroup) parent).getChildCount() == 0
+                        ? View.VISIBLE : View.INVISIBLE);
+            }
+        });
+        root.addView(searchBody, new LinearLayout.LayoutParams(-1, 0, 1));
         TextView footer=label("Copyright © Designed by D Praveen Kumar, Mobile Number 990859 5543",12,Color.rgb(91,108,99),false);
         footer.setGravity(Gravity.CENTER); footer.setPadding(dp(12),dp(9),dp(12),dp(9));
         footer.setBackgroundColor(uiFill(Color.WHITE)); footer.setMinimumHeight(dp(42));
@@ -825,6 +849,10 @@ public class MainActivity extends Activity {
     }
 
     private void showMenu(MenuSection section) {
+        if (section == MenuSection.LABOUR_ATTENDANCE) {
+            openLabourAttendance();
+            return;
+        }
         if (section == MenuSection.EPMIS) {
             openEpmisReport(EpmisLevel.PANCHAYAT);
             return;
@@ -839,8 +867,6 @@ public class MainActivity extends Activity {
             panel.addView(new JalasiriPortal(this), new LinearLayout.LayoutParams(-1, 0, 1));
             return;
         }
-        stopTlrSync();
-        stopEpmisSync();
         destroyTlrViews();
         reportBack = null;
         openMenuSection = section;
@@ -858,12 +884,7 @@ public class MainActivity extends Activity {
         back.setGravity(Gravity.CENTER);
         back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
         header.addView(back,new LinearLayout.LayoutParams(dp(46),dp(46)));
-        TextView heading = label(section == null ? "మెనూ" : section.title, 20, Color.rgb(25,75,52), true);
-        if (section != null && section.usesPanchayatReportStyle()) {
-            heading.setTextColor(panchayatHeadingColor());
-        }
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0,-2,1);
-        titleParams.leftMargin=dp(12); header.addView(heading,titleParams);
+        addGreenHeader(header, section == null ? "మెనూ" : section.title);
         page.addView(header);
         back.setContentDescription("వెనక్కి");
         back.setOnClickListener(v -> onBackPressed());
@@ -908,7 +929,7 @@ public class MainActivity extends Activity {
                 case MUTATION:
                 case ASSESSMENT:
                 case BUILDING_PERMISSION:
-                    addMenuItem(panel, "Sync Now", () -> syncApplicationReport(panel, section));
+                    addMenuItem(panel, "Sync Now", () -> syncApplicationReport(panel, section, true));
                     panel.addView(new LinearLayout(this), new LinearLayout.LayoutParams(-1, 0, 1));
                     break;
             }
@@ -924,9 +945,10 @@ public class MainActivity extends Activity {
         }
         menuScreenView = page;
         showFullScreenPage(page, null);
-        if (section == MenuSection.TLR) syncTlr(panel);
+        if (section == MenuSection.REPORTS || section == MenuSection.EPANCHAYAT_REPORTS) preloadOfficialReports();
+        if (section == MenuSection.TLR) syncTlr(panel, false);
         if (section == MenuSection.MUTATION || section == MenuSection.ASSESSMENT
-                || section == MenuSection.BUILDING_PERMISSION) syncApplicationReport(panel, section);
+                || section == MenuSection.BUILDING_PERMISSION) syncApplicationReport(panel, section, false);
     }
 
     private void openHouseTax() {
@@ -965,6 +987,37 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void openLabourAttendance() {
+        LinearLayout panel = openReportPage("Labour Attendance", this::showMenu, true, true);
+        String profile = tlrProfile();
+        String[] location = profile.split(Pattern.quote("|"), -1);
+        if (location.length != 4 || location[0].isEmpty() || location[1].isEmpty() || location[2].isEmpty()) {
+            panel.addView(label("Set District, Mandal and Gram Panchayat in your GP profile.",
+                    15, panchayatHeadingColor(), false));
+            return;
+        }
+        try {
+            AttendanceReports reports = new AttendanceReports(this, prefs.getString(PROFILE_STATE, "Telangana"), profile);
+            reports.setVisibility(View.GONE);
+            Runnable parentBack = this::showMenu;
+            TextView entry = addMenuItem(panel, "Labour Daily Attendance", () -> {});
+            entry.setOnClickListener(v -> {
+                entry.setVisibility(View.GONE);
+                reports.setVisibility(View.VISIBLE);
+                reports.showSelectedReport();
+                reportBack = () -> {
+                    reports.setVisibility(View.GONE);
+                    entry.setVisibility(View.VISIBLE);
+                    reportBack = parentBack;
+                };
+            });
+            panel.addView(reports);
+        } catch (IOException error) {
+            panel.addView(label("Could not open Labour Daily Attendance.",
+                    15, panchayatHeadingColor(), false));
+        }
+    }
+
     private enum EpmisLevel {
         DISTRICT("district", "District Report"),
         MANDAL("mandal", "Sub District Report"),
@@ -980,8 +1033,6 @@ public class MainActivity extends Activity {
     }
 
     private void openEpmisReport(EpmisLevel level) {
-        stopTlrSync();
-        stopEpmisSync();
         destroyTlrViews();
         boolean isPanchayat = level == EpmisLevel.PANCHAYAT;
         Runnable back = isPanchayat
@@ -995,22 +1046,14 @@ public class MainActivity extends Activity {
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        addMenuItem(panel, "Sync Now", () -> syncEpmis(content, level));
+        addMenuItem(panel, "Sync Now", () -> syncEpmis(content, level, true));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        syncEpmis(content, level);
+        syncEpmis(content, level, false);
     }
 
-    private void stopEpmisSync() {
-        if (epmisSource != null) {
-            epmisSource.cancel();
-            epmisSource = null;
-        }
-    }
-
-    private void syncEpmis(LinearLayout content, EpmisLevel level) {
-        stopEpmisSync();
+    private void syncEpmis(LinearLayout content, EpmisLevel level, boolean refresh) {
         content.removeAllViews();
         String profile = tlrProfile();
         String[] parts = profile.split(Pattern.quote("|"), -1);
@@ -1031,9 +1074,8 @@ public class MainActivity extends Activity {
         }
         String area = level == EpmisLevel.DISTRICT ? district : level == EpmisLevel.MANDAL ? mandal : village;
         View page = currentScreenView;
-        epmisSource = new EpmisSource(this, district, mandal, village, lgd, (report, message) -> {
-            epmisSource = null;
-            if (isFinishing() || isDestroyed() || page != currentScreenView || !profile.equals(tlrProfile())) return;
+        loadOfficialEpmis(profile, parts, level, refresh, (report, message) -> {
+            if (isFinishing() || isDestroyed() || page != currentScreenView || !profile.equals(tlrProfile()) || status.getParent() != content) return;
             JSONObject selected = report == null ? null : report.optJSONObject(level.key);
             if (selected == null) {
                 status.setText(message.isEmpty() ? "The official report was unavailable for " + area + "." : message);
@@ -1051,7 +1093,7 @@ public class MainActivity extends Activity {
             content.addView(excel);
             addEpmisSection(content, export, area, selected);
         });
-        epmisSource.start();
+
     }
 
     private void addEpmisSection(LinearLayout content, ReportData export, String heading, JSONObject report) {
@@ -1097,9 +1139,8 @@ public class MainActivity extends Activity {
         content.addView(row, params);
     }
 
-    private void syncApplicationReport(LinearLayout panel, MenuSection section) {
+    private void syncApplicationReport(LinearLayout panel, MenuSection section, boolean refresh) {
         boolean mutation = section == MenuSection.MUTATION;
-        stopTlrSync();
         destroyTlrViews();
         LinearLayout content = (LinearLayout) panel.getChildAt(panel.getChildCount() - 1);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -1113,9 +1154,8 @@ public class MainActivity extends Activity {
             return;
         }
         View page = currentScreenView;
-        tlrSource = new TlrSource(this, fields[0], fields[1], fields[2], fields[3], mutation ? "MP" : section == MenuSection.BUILDING_PERMISSION ? "BP" : "AS", (table, message) -> {
-            tlrSource = null;
-            if (isFinishing() || isDestroyed() || page != currentScreenView || !profile.equals(tlrProfile())) return;
+        loadOfficialReport(profile, fields, mutation ? "MP" : section == MenuSection.BUILDING_PERMISSION ? "BP" : "AS", refresh, (table, message) -> {
+            if (isFinishing() || isDestroyed() || page != currentScreenView || !profile.equals(tlrProfile()) || status.getParent() != content) return;
             if (table == null) {
                 status.setText(message);
                 return;
@@ -1132,7 +1172,7 @@ public class MainActivity extends Activity {
                 status.setText("The official report did not contain the expected columns.");
             }
         });
-        tlrSource.start("");
+
     }
 
     private ReportData applicationReport(JSONObject table, MenuSection section) throws org.json.JSONException {
@@ -1179,7 +1219,7 @@ public class MainActivity extends Activity {
     }
 
     private void addTlrReport(LinearLayout panel) {
-        addMenuItem(panel, "Sync Now", () -> syncTlr(panel));
+        addMenuItem(panel, "Sync Now", () -> syncTlr(panel, true));
         addMenuItem(panel, "Open Official Dashboard", this::openTlrDashboard);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -1286,14 +1326,77 @@ public class MainActivity extends Activity {
                 + prefs.getString(PROFILE_LGD,"").trim();
     }
 
-    private void stopTlrSync() {
-        if (tlrSource == null) return;
-        tlrSource.cancel();
-        tlrSource = null;
+    private void prepareReportProfile(String profile) {
+        if (!profile.equals(preloadProfile)) {
+            reportPreload.clear();
+            preloadProfile = profile;
+        }
     }
 
-    private void syncTlr(LinearLayout panel) {
-        stopTlrSync();
+    private void preloadOfficialReports() {
+        String profile = tlrProfile();
+        String[] fields = profile.split(Pattern.quote("|"), -1);
+        if (fields.length != 4 || fields[0].isEmpty() || fields[1].isEmpty() || fields[2].isEmpty()) return;
+        OfficialReportPreload.Result ignored = (report, message) -> {};
+        if (fields[3].matches("[0-9]+")) {
+            loadOfficialReport(profile, fields, "TLR", false, ignored);
+            loadOfficialEpmis(profile, fields, EpmisLevel.PANCHAYAT, false, ignored);
+        } else {
+            loadOfficialEpmis(profile, fields, EpmisLevel.MANDAL, false, ignored);
+        }
+        for (String service : new String[]{"MP", "AS", "BP"}) {
+            loadOfficialReport(profile, fields, service, false, ignored);
+        }
+    }
+
+    private void loadOfficialReport(String profile, String[] fields, String service, boolean refresh,
+                                    OfficialReportPreload.Result result) {
+        prepareReportProfile(profile);
+        String url = "TLR".equals(service) && profile.equals(prefs.getString("tlr_profile", ""))
+                ? prefs.getString("tlr_url", "") : "";
+        reportPreload.load(service, refresh, callback -> {
+            TlrSource source = new TlrSource(this, fields[0], fields[1], fields[2], fields[3], service, (table, message) -> {
+                if (table != null && "TLR".equals(service)) {
+                    try {
+                        table.put("date", new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date()));
+                    } catch (org.json.JSONException error) {
+                        callback.ready(null, "Could not date the official TLR report.");
+                        return;
+                    }
+                }
+                callback.ready(table, message);
+            });
+            source.start(url);
+            return source::cancel;
+        }, result);
+    }
+
+    private void loadOfficialEpmis(String profile, String[] fields, EpmisLevel level, boolean refresh,
+                                   OfficialReportPreload.Result result) {
+        prepareReportProfile(profile);
+        EpmisLevel scope = fields[3].matches("[0-9]+") ? EpmisLevel.PANCHAYAT : EpmisLevel.MANDAL;
+        if (refresh || level == scope) {
+            fetchEpmis(fields, refresh ? level : scope, refresh, result);
+            return;
+        }
+        fetchEpmis(fields, scope, false, (report, message) -> {
+            if (!profile.equals(tlrProfile()) || isDestroyed()) return;
+            if (report != null && report.optJSONObject(level.key) != null) result.ready(report, message);
+            else fetchEpmis(fields, level, false, result);
+        });
+    }
+
+    private void fetchEpmis(String[] fields, EpmisLevel scope, boolean refresh, OfficialReportPreload.Result result) {
+        reportPreload.load("EPMIS:" + scope.key, refresh, callback -> {
+            EpmisSource source = new EpmisSource(this, fields[0],
+                    scope == EpmisLevel.DISTRICT ? "" : fields[1],
+                    scope == EpmisLevel.PANCHAYAT ? fields[2] : "", fields[3], callback::ready);
+            source.start();
+            return source::cancel;
+        }, result);
+    }
+
+    private void syncTlr(LinearLayout panel, boolean refresh) {
         LinearLayout content = (LinearLayout) panel.getChildAt(panel.getChildCount() - 1);
         String profile = tlrProfile();
         String[] fields = profile.split(Pattern.quote("|"), -1);
@@ -1303,28 +1406,27 @@ public class MainActivity extends Activity {
             return;
         }
         showCachedTlr(content, profile, "Verifying the official TLR report…");
-        String url = profile.equals(prefs.getString("tlr_profile", ""))
-                ? prefs.getString("tlr_url", "") : "";
         View page = currentScreenView;
-        tlrSource = new TlrSource(this, fields[0], fields[1], fields[2], fields[3], (table, message) -> {
-            tlrSource = null;
+        loadOfficialReport(profile, fields, "TLR", refresh, (table, message) -> {
             if (isFinishing() || isDestroyed() || page != currentScreenView || !profile.equals(tlrProfile())) return;
             if (table == null) {
                 showCachedTlr(content, profile, message);
                 return;
             }
-            String date = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date());
             try {
-                table.put("date", date);
-                prefs.edit().putString("tlr_profile", profile).putString("tlr_url", table.getString("url"))
-                        .putString("tlr_report", table.toString()).apply();
+                String serialized = table.toString();
+                if (!profile.equals(prefs.getString("tlr_profile", ""))
+                        || !serialized.equals(prefs.getString("tlr_report", ""))) {
+                    prefs.edit().putString("tlr_profile", profile).putString("tlr_url", table.getString("url"))
+                            .putString("tlr_report", serialized).apply();
+                    saveTlrLocally(tlrData(table));
+                }
                 showCachedTlr(content, profile, "Verified and synced");
-                saveTlrLocally(tlrData(table));
             } catch (org.json.JSONException malformed) {
                 showCachedTlr(content, profile, "Could not save the verified report.");
             }
         });
-        tlrSource.start(url);
+
     }
 
     private void showCachedTlr(LinearLayout content, String profile, String message) {
@@ -1853,6 +1955,41 @@ public class MainActivity extends Activity {
         return openReportPage(title, back, true);
     }
 
+    private void addGreenHeader(LinearLayout toolbar, String title) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(13), dp(18), dp(11));
+        card.setBackground(new GreenHeaderBackground(getResources().getDisplayMetrics().density, darkTheme));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(android.R.drawable.ic_menu_agenda);
+        icon.setColorFilter(0xffefe6c7);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
+
+        TextView heading = label(title, 20, 0xfffff6df, true);
+        heading.setTextColor(0xfffff6df);
+        heading.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD));
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        LinearLayout.LayoutParams text = new LinearLayout.LayoutParams(0, -2, 1);
+        text.setMarginStart(dp(10));
+        row.addView(heading, text);
+        card.addView(row);
+
+        View underline = new View(this);
+        underline.setBackground(shape(0xffd5b15f, dp(2), 0));
+        LinearLayout.LayoutParams rule = new LinearLayout.LayoutParams(dp(40), dp(3));
+        rule.topMargin = dp(7);
+        rule.setMarginStart(dp(32));
+        card.addView(underline, rule);
+
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(0, -2, 1);
+        layout.setMarginStart(dp(10));
+        toolbar.addView(card, layout);
+    }
+
     private int panchayatHeadingColor() {
         return darkTheme ? 0xffa9d1ff : PanchayatReportStyle.BLUE;
     }
@@ -1878,9 +2015,12 @@ public class MainActivity extends Activity {
         goBack.setGravity(Gravity.CENTER);
         heading.addView(goBack, new LinearLayout.LayoutParams(dp(44), dp(44)));
         goBack.setOnClickListener(v -> onBackPressed());
-        TextView headingTitle = label(title, 19, 0xff194b34, true);
-        if (panchayatReport) headingTitle.setTextColor(panchayatHeadingColor());
-        heading.addView(headingTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        if (panchayatReport) {
+            addGreenHeader(heading, title);
+        } else {
+            TextView headingTitle = label(title, 19, 0xff194b34, true);
+            heading.addView(headingTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        }
         page.addView(heading);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -2182,6 +2322,7 @@ public class MainActivity extends Activity {
     private void addReportsMenu(LinearLayout panel) {
         addMenuItem(panel, "▤  Paid List", () -> showDemandReport(true));
         addMenuItem(panel, "▤  Unpaid List", () -> showDemandReport(false));
+        addMenuTile(panel, MenuSection.LABOUR_ATTENDANCE);
     }
 
     private void addExcelFilesMenu(LinearLayout panel) {
@@ -5583,8 +5724,7 @@ public class MainActivity extends Activity {
         return value.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;");
     }
     @Override protected void onDestroy() {
-        stopTlrSync();
-        stopEpmisSync();
+        reportPreload.clear();
         destroyTlrViews();
         stopFirestoreListener();
         super.onDestroy();

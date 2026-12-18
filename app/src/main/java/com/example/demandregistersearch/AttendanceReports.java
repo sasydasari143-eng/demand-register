@@ -1,0 +1,378 @@
+package com.example.demandregistersearch;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.View;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONTokener;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+final class AttendanceReports extends LinearLayout {
+    private static final String HOME = "https://vbgramg.dord.gov.in/vbgramg/home.aspx";
+    private static final String[] TITLES = {"State Report", "District Report", "Mandal Report", "GP Report"};
+
+    private final Activity activity;
+    private final SharedPreferences preferences;
+    private final String[] areas;
+    private final String profileKey;
+    private final WebView portal;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Button dateButton;
+    private final TextView result;
+    private final Button chooseGp;
+    private final String script;
+    private final Button[] reports = new Button[TITLES.length];
+    private final JSONObject[] reportsByLevel = new JSONObject[3];
+    private String loadError = "";
+    private List<String> dates = new ArrayList<>();
+    private JSONArray panchayats = new JSONArray();
+    private String date = "";
+    private String skill = "Unskilled";
+    private int level;
+    private int stage;
+    private int request;
+    private long expires;
+    private boolean active;
+    private AlertDialog dialog;
+
+    AttendanceReports(Activity activity, String state, String profile) throws IOException {
+        super(activity);
+        this.activity = activity;
+        preferences = activity.getSharedPreferences("labour_attendance", Activity.MODE_PRIVATE);
+        profileKey = state + "|" + profile;
+        String[] parts = profile.split("\\|", -1);
+        areas = new String[]{state,
+                parts[0], parts[1], parts[2]};
+        try (InputStream input = activity.getAssets().open("attendance-report.js");
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096];
+            int length;
+            while ((length = input.read(buffer)) != -1) output.write(buffer, 0, length);
+            script = new String(output.toByteArray(), StandardCharsets.UTF_8);
+        }
+        setOrientation(VERTICAL);
+        TextView profileView = new TextView(activity);
+        profileView.setText("GP Profile\n" + areas[0] + " • " + areas[1] + " • " + areas[2] + " • " + areas[3]);
+        addView(profileView);
+
+        LinearLayout filters = new LinearLayout(activity);
+        dateButton = addButton(filters, "Attendance date", () -> selectFilter("Attendance date", dates, value -> {
+            date = value;
+            load(level);
+        }));
+        addView(filters);
+        Button skillButton = new Button(activity);
+        skillButton.setText(skill);
+        skillButton.setOnClickListener(v -> new AlertDialog.Builder(activity).setTitle("Worker type")
+                .setItems(new String[]{"Unskilled", "Skilled"}, (d, i) -> {
+                    skill = i == 0 ? "Unskilled" : "Skilled";
+                    skillButton.setText(skill);
+                    load(level);
+                }).show());
+        addView(skillButton);
+        for (int row = 0; row < 2; row++) {
+            LinearLayout buttons = new LinearLayout(activity);
+            for (int column = 0; column < 2; column++) {
+                int index = row * 2 + column;
+                reports[index] = addButton(buttons, TITLES[index], () -> selectReport(index));
+            }
+            addView(buttons);
+        }
+
+        result = new TextView(activity);
+        result.setTextSize(16);
+        result.setPadding(0, 16, 0, 16);
+        addView(result);
+        chooseGp = new Button(activity);
+        chooseGp.setText("Select Gram Panchayat");
+        chooseGp.setVisibility(GONE);
+        chooseGp.setOnClickListener(v -> showGpChoices(names(panchayats)));
+        addView(chooseGp);
+        Button refresh = new Button(activity);
+        refresh.setText("Refresh");
+        refresh.setOnClickListener(v -> load(level));
+        addView(refresh);
+
+        portal = new WebView(activity);
+        portal.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        portal.getSettings().setJavaScriptEnabled(true);
+        portal.getSettings().setAllowFileAccess(false);
+        portal.getSettings().setAllowContentAccess(false);
+        portal.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest navigation) {
+                return !allowed(navigation.getUrl());
+            }
+
+            @Override public void onReceivedError(WebView view, WebResourceRequest navigation, WebResourceError error) {
+                if (navigation.isForMainFrame() && active) fail("Could not open the official attendance report.");
+            }
+        });
+        addView(portal, new LayoutParams(1, 1));
+        post(() -> {
+            if (isAttachedToWindow()) load(0);
+        });
+    }
+
+    private Button addButton(LinearLayout row, String title, Runnable action) {
+        Button button = new Button(activity);
+        button.setText(title);
+        button.setOnClickListener(v -> action.run());
+        row.addView(button, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        return button;
+    }
+
+    private interface Choice {
+        void selected(String value);
+    }
+
+    private void selectFilter(String title, List<String> options, Choice choice) {
+        if (options.isEmpty()) {
+            result.setText("Report options are unavailable. Tap Refresh to try again.");
+            return;
+        }
+        String[] values = options.toArray(new String[0]);
+        showChoices(title, values, choice);
+    }
+
+    private void showChoices(String title, String[] values, Choice choice) {
+        closeDialog();
+        dialog = new AlertDialog.Builder(activity).setTitle(title)
+                .setItems(values, (d, i) -> choice.selected(values[i]))
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void closeDialog() {
+        if (dialog == null) return;
+        dialog.dismiss();
+        dialog = null;
+    }
+
+    private void load(int target) {
+        closeDialog();
+        handler.removeCallbacksAndMessages(null);
+        active = false;
+        portal.stopLoading();
+        level = target;
+        java.util.Arrays.fill(reportsByLevel, null);
+        panchayats = new JSONArray();
+        loadError = "";
+        updateReportSelection();
+        stage = -2;
+        chooseGp.setVisibility(GONE);
+        result.setText("Loading attendance reports…");
+        int token = ++request;
+        active = true;
+        expires = SystemClock.elapsedRealtime() + 45000;
+        portal.loadUrl(HOME);
+        poll(token);
+    }
+
+    private void updateReportSelection() {
+        for (int i = 0; i < reports.length; i++) {
+            reports[i].setActivated(i == level);
+            reports[i].setTypeface(null, i == level ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+        }
+    }
+
+    void showSelectedReport() {
+        selectReport(level);
+    }
+
+    private void selectReport(int target) {
+        closeDialog();
+        level = target;
+        updateReportSelection();
+        chooseGp.setVisibility(GONE);
+        if (level < reportsByLevel.length && reportsByLevel[level] != null) {
+            showRow(reportsByLevel[level]);
+        } else if (level == 3 && panchayats.length() > 0) {
+            chooseGp.setVisibility(VISIBLE);
+            List<String> names = names(panchayats);
+            String saved = preferences.getString(gpKey(), "");
+            List<String> matches = AttendanceGpMatch.candidates(areas[3], names);
+            if (names.contains(saved)) showRow(row(panchayats, saved));
+            else if (matches.size() == 1) showRow(row(panchayats, matches.get(0)));
+            else showGpChoices(matches.isEmpty() ? names : matches);
+        } else {
+            result.setText(active ? "Loading " + TITLES[level] + "…" : loadError);
+        }
+    }
+
+    private void poll(int token) {
+        handler.postDelayed(() -> {
+            if (!active || token != request) return;
+            if (SystemClock.elapsedRealtime() >= expires) {
+                fail("The attendance report did not load. Tap Refresh to try again.");
+                return;
+            }
+            if (portal.getUrl() == null || !allowed(Uri.parse(portal.getUrl()))) {
+                poll(token);
+                return;
+            }
+            portal.evaluateJavascript(script, raw -> {
+                if (!active || token != request) return;
+                try {
+                    Object value = new JSONTokener(raw == null ? "null" : raw).nextValue();
+                    if (value instanceof JSONObject) advance((JSONObject) value, token);
+                } catch (JSONException error) {
+                    fail("Could not read the attendance report.");
+                }
+                if (active && token == request) poll(token);
+            });
+        }, 450);
+    }
+
+    private void advance(JSONObject page, int token) throws JSONException {
+        if (stage == -2) {
+            String entry = page.optString("entry");
+            if (entry.startsWith("https://") && allowed(Uri.parse(entry))) {
+                stage = -1;
+                portal.loadUrl(entry);
+            }
+            return;
+        }
+        if (stage == -1) {
+            List<String> available = strings(page.optJSONArray("states"));
+            if (available.isEmpty()) return;
+            dates = strings(page.optJSONArray("dates"));
+            if (!dates.contains(date)) date = page.optString("date");
+            dateButton.setText(date.isEmpty() ? "Attendance date" : date);
+            String state = exact(areas[0], available);
+            if (state == null) {
+                fail("The profile state is unavailable in this report. Check your GP Profile.");
+                return;
+            }
+            stage = 0;
+            String expression = "window.demandAttendanceSubmit(" + JSONObject.quote(state) + ","
+                    + JSONObject.quote(date) + "," + JSONObject.quote(skill) + ")";
+            portal.evaluateJavascript(expression, success -> {
+                if (active && token == request && !"true".equals(success)) {
+                    fail("Could not apply the attendance filters. Tap Refresh.");
+                }
+            });
+            return;
+        }
+        if (page.optInt("level", -1) != stage) return;
+        JSONArray rows = page.getJSONArray("rows");
+        if (rows.length() == 0) {
+            fail("No attendance rows are available for the selected date and worker type.");
+            return;
+        }
+        if (stage == 3) {
+            active = false;
+            panchayats = rows;
+            if (level == 3 && isShown()) selectReport(3);
+            return;
+        }
+        String name = exact(areas[stage], names(rows));
+        if (name == null) {
+            fail("No attendance row matches " + areas[stage] + " in the selected report.");
+            return;
+        }
+        JSONObject match = row(rows, name);
+        reportsByLevel[stage] = match;
+        if (stage == level) showRow(match);
+        String next = match.optString("next");
+        if (!next.startsWith("https://") || !allowed(Uri.parse(next))) {
+            fail("The portal did not provide the next report level for " + name + ".");
+            return;
+        }
+        stage++;
+        portal.loadUrl(next);
+    }
+
+    private void showGpChoices(List<String> options) {
+        result.setText("Select the Gram Panchayat for this profile.");
+        showChoices("Select Gram Panchayat", options.toArray(new String[0]), selected -> {
+            preferences.edit().putString(gpKey(), selected).apply();
+            showRow(row(panchayats, selected));
+        });
+    }
+
+    private String gpKey() {
+        return "gp:" + areas[0] + ":" + profileKey;
+    }
+
+    private void showRow(JSONObject row) {
+        result.setText(TITLES[level] + "\n" + row.optString("name") + "\n\n"
+                + "Works  " + row.optString("works") + "\n"
+                + "Muster Rolls  " + row.optString("muster") + "\n"
+                + "Persondays Generated  " + row.optString("persondays"));
+    }
+
+    private void fail(String message) {
+        active = false;
+        handler.removeCallbacksAndMessages(null);
+        loadError = message;
+        if (level == 3 || reportsByLevel[level] == null) result.setText(message);
+    }
+
+    private static String exact(String expected, List<String> names) {
+        String key = AttendanceGpMatch.normalize(expected);
+        for (String name : names) {
+            if (key.equals(AttendanceGpMatch.normalize(name))) return name;
+        }
+        return null;
+    }
+
+    private static JSONObject row(JSONArray rows, String name) {
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject candidate = rows.optJSONObject(i);
+            if (candidate != null && name.equals(candidate.optString("name"))) return candidate;
+        }
+        throw new IllegalArgumentException("Attendance row is no longer available");
+    }
+
+    private static List<String> names(JSONArray rows) {
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row != null) names.add(row.optString("name"));
+        }
+        return names;
+    }
+
+    private static List<String> strings(JSONArray array) {
+        List<String> values = new ArrayList<>();
+        if (array != null) {
+            for (int i = 0; i < array.length(); i++) values.add(array.optString(i));
+        }
+        return values;
+    }
+
+    private static boolean allowed(Uri uri) {
+        return "https".equals(uri.getScheme()) && ("vbgramg.dord.gov.in".equals(uri.getHost())
+                || "vbgramgrep.dord.gov.in".equals(uri.getHost()));
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        active = false;
+        handler.removeCallbacksAndMessages(null);
+        closeDialog();
+        portal.stopLoading();
+        removeView(portal);
+        portal.destroy();
+        super.onDetachedFromWindow();
+    }
+}
