@@ -21,6 +21,7 @@ import java.util.Arrays;
 final class HouseTaxPortal extends WebView {
     static final String URL = "https://epanchayat.telangana.gov.in/houseTaxAssesseeDetails";
     private static final String BACK_TO_REPORTS = "demandregister://house-tax/back";
+    private final Handler handler = new Handler(Looper.getMainLooper());
     private int navigation;
     private boolean closed;
 
@@ -81,7 +82,7 @@ final class HouseTaxPortal extends WebView {
                 searchAgain.setEnabled(true);
                 setVisibility(View.VISIBLE);
             } else if (attempt < 39 && script.length() > 0) {
-                postDelayed(() -> autofill(script, profile, status, searchAgain, page, attempt + 1), 500);
+                handler.postDelayed(() -> autofill(script, profile, status, searchAgain, page, attempt + 1), 500);
             } else {
                 status.setVisibility(View.VISIBLE);
                 status.setText("Could not match your GP profile to the official search form.");
@@ -105,10 +106,15 @@ final class HouseTaxPortal extends WebView {
 
     @Override protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        close();
+    }
+
+    void close() {
         if (closed) return;
         closed = true;
         stopLoading();
-        new Handler(Looper.getMainLooper()).post(() -> {
+        handler.removeCallbacksAndMessages(null);
+        handler.post(() -> {
             if (getParent() instanceof android.view.ViewGroup) {
                 ((android.view.ViewGroup) getParent()).removeView(this);
             }

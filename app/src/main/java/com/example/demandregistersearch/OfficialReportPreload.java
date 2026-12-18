@@ -24,6 +24,10 @@ final class OfficialReportPreload {
     private final Map<String, JSONObject> saved = new HashMap<>();
     private final Map<String, Pending> pending = new HashMap<>();
 
+    boolean isReady(String key) {
+        return saved.containsKey(key) && !pending.containsKey(key);
+    }
+
     void load(String key, boolean refresh, Source source, Result listener) {
         Pending request = pending.get(key);
         if (request != null) {

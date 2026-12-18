@@ -33,6 +33,8 @@ final class AttendanceReports extends LinearLayout {
     private static final String[] TITLES = {"State Report", "District Report", "Mandal Report", "GP Report"};
 
     private final Activity activity;
+    private final int headingColor;
+    private final int textColor;
     private final SharedPreferences preferences;
     private final String[] areas;
     private final String profileKey;
@@ -56,9 +58,11 @@ final class AttendanceReports extends LinearLayout {
     private boolean active;
     private AlertDialog dialog;
 
-    AttendanceReports(Activity activity, String state, String profile) throws IOException {
+    AttendanceReports(Activity activity, String state, String profile, boolean darkTheme) throws IOException {
         super(activity);
         this.activity = activity;
+        headingColor = darkTheme ? 0xffa9d1ff : 0xff155099;
+        textColor = darkTheme ? 0xfff1f5fa : 0xff161e28;
         preferences = activity.getSharedPreferences("labour_attendance", Activity.MODE_PRIVATE);
         profileKey = state + "|" + profile;
         String[] parts = profile.split("\\|", -1);
@@ -73,7 +77,9 @@ final class AttendanceReports extends LinearLayout {
         }
         setOrientation(VERTICAL);
         TextView profileView = new TextView(activity);
-        profileView.setText("GP Profile\n" + areas[0] + " • " + areas[1] + " • " + areas[2] + " • " + areas[3]);
+        profileView.setText(styledHeading("GP Profile", "\n" + areas[0] + " • " + areas[1] + " • " + areas[2] + " • " + areas[3]));
+        profileView.setTextColor(textColor);
+        profileView.setTypeface(null, android.graphics.Typeface.BOLD);
         addView(profileView);
 
         LinearLayout filters = new LinearLayout(activity);
@@ -84,6 +90,8 @@ final class AttendanceReports extends LinearLayout {
         addView(filters);
         Button skillButton = new Button(activity);
         skillButton.setText(skill);
+        skillButton.setTextColor(headingColor);
+        skillButton.setTypeface(null, android.graphics.Typeface.BOLD);
         skillButton.setOnClickListener(v -> new AlertDialog.Builder(activity).setTitle("Worker type")
                 .setItems(new String[]{"Unskilled", "Skilled"}, (d, i) -> {
                     skill = i == 0 ? "Unskilled" : "Skilled";
@@ -102,15 +110,21 @@ final class AttendanceReports extends LinearLayout {
 
         result = new TextView(activity);
         result.setTextSize(16);
+        result.setTextColor(textColor);
+        result.setTypeface(null, android.graphics.Typeface.BOLD);
         result.setPadding(0, 16, 0, 16);
         addView(result);
         chooseGp = new Button(activity);
         chooseGp.setText("Select Gram Panchayat");
+        chooseGp.setTextColor(headingColor);
+        chooseGp.setTypeface(null, android.graphics.Typeface.BOLD);
         chooseGp.setVisibility(GONE);
         chooseGp.setOnClickListener(v -> showGpChoices(names(panchayats)));
         addView(chooseGp);
         Button refresh = new Button(activity);
         refresh.setText("Refresh");
+        refresh.setTextColor(headingColor);
+        refresh.setTypeface(null, android.graphics.Typeface.BOLD);
         refresh.setOnClickListener(v -> load(level));
         addView(refresh);
 
@@ -137,6 +151,8 @@ final class AttendanceReports extends LinearLayout {
     private Button addButton(LinearLayout row, String title, Runnable action) {
         Button button = new Button(activity);
         button.setText(title);
+        button.setTextColor(headingColor);
+        button.setTypeface(null, android.graphics.Typeface.BOLD);
         button.setOnClickListener(v -> action.run());
         row.addView(button, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
         return button;
@@ -191,7 +207,7 @@ final class AttendanceReports extends LinearLayout {
     private void updateReportSelection() {
         for (int i = 0; i < reports.length; i++) {
             reports[i].setActivated(i == level);
-            reports[i].setTypeface(null, i == level ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+            reports[i].setTypeface(null, android.graphics.Typeface.BOLD);
         }
     }
 
@@ -315,10 +331,17 @@ final class AttendanceReports extends LinearLayout {
     }
 
     private void showRow(JSONObject row) {
-        result.setText(TITLES[level] + "\n" + row.optString("name") + "\n\n"
+        result.setText(styledHeading(TITLES[level], "\n" + row.optString("name") + "\n\n"
                 + "Works  " + row.optString("works") + "\n"
                 + "Muster Rolls  " + row.optString("muster") + "\n"
-                + "Persondays Generated  " + row.optString("persondays"));
+                + "Persondays Generated  " + row.optString("persondays")));
+    }
+
+    private CharSequence styledHeading(String heading, String details) {
+        android.text.SpannableString report = new android.text.SpannableString(heading + details);
+        report.setSpan(new android.text.style.ForegroundColorSpan(headingColor), 0, heading.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return report;
     }
 
     private void fail(String message) {

@@ -166,8 +166,8 @@ final class ReportExport {
     private static final int TABLE_MARGIN = 24;
     private static final int CELL_PADDING = 5;
 
-    static void tablePdf(OutputStream output, String title, List<String> headers, List<List<String>> rows)
-            throws IOException {
+    static void tablePdf(OutputStream output, String title, List<String> headers, List<List<String>> rows,
+            boolean showTotals) throws IOException {
         if (headers.isEmpty()) throw new IOException("No report columns");
         int tableWidth = Math.max(TABLE_PAGE_WIDTH, headers.size() * (2 * CELL_PADDING + 24) + 2 * TABLE_MARGIN);
         int columnWidth = (tableWidth - 2 * TABLE_MARGIN) / headers.size();
@@ -177,7 +177,8 @@ final class ReportExport {
         TextPaint heading = new TextPaint(text);
         heading.setFakeBoldText(true);
         TablePdfRow header = new TablePdfRow(headers, heading, headers.size(), columnWidth);
-        TablePdfRow totals = new TablePdfRow(TlrTableHtml.totals(headers, rows), heading, headers.size(), columnWidth);
+        TablePdfRow totals = showTotals
+                ? new TablePdfRow(TlrTableHtml.totals(headers, rows), heading, headers.size(), columnWidth) : null;
         android.graphics.Paint grid = new android.graphics.Paint();
         PdfDocument pdf = new PdfDocument();
         PdfDocument.Page page = null;
@@ -193,14 +194,16 @@ final class ReportExport {
                         pdf.finishPage(page);
                         page = null;
                     }
-                    int pageHeight = Math.max(TABLE_PAGE_HEIGHT, 52 + header.height + totals.height + height + TABLE_MARGIN);
+                    int pageHeight = Math.max(TABLE_PAGE_HEIGHT, 52 + header.height + (totals == null ? 0 : totals.height) + height + TABLE_MARGIN);
                     page = pdf.startPage(new PdfDocument.PageInfo.Builder(tableWidth, pageHeight, ++pageNumber).create());
                     page.getCanvas().drawText(title + "   |   " + pageNumber, TABLE_MARGIN, 32, heading);
                     y = 52;
                     header.draw(page.getCanvas(), grid, y, columnWidth, 0xffdfede5);
                     y += header.height;
-                    totals.draw(page.getCanvas(), grid, y, columnWidth, 0xffedf5ef);
-                    y += totals.height;
+                    if (totals != null) {
+                        totals.draw(page.getCanvas(), grid, y, columnWidth, 0xffedf5ef);
+                        y += totals.height;
+                    }
                     bottom = pageHeight - TABLE_MARGIN;
                 }
                 if (row != null) {

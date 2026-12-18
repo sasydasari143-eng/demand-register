@@ -62,7 +62,6 @@ public class MainActivity extends Activity {
     private static final int DEFAULT_APP_COLOR = 0xff18694c;
     private static final String APPEARANCE = "appearance";
     private boolean darkTheme;
-    private int appColor;
 
     private static final int SAVE_REPORT = 4202;
     private static final int FIRST_STORAGE_PERMISSION = 4214;
@@ -70,6 +69,9 @@ public class MainActivity extends Activity {
     private static final String PROFILE_LGD = "profile_lgd";
     private final OfficialReportPreload reportPreload = new OfficialReportPreload();
     private String preloadProfile = "";
+    private LinearLayout preloadedHouseTax;
+    private HouseTaxPortal preloadedHouseTaxPortal;
+    private String preloadedHouseTaxProfile = "";
     private android.webkit.WebView tlrTableView;
     private android.webkit.WebView tlrDashboardView;
     private ReportData pendingReportExport;
@@ -136,10 +138,11 @@ public class MainActivity extends Activity {
         ERROR_REPORT("Error Report"),
         EPANCHAYAT_REPORTS("e-Panchayat Reports"),
         LABOUR_ATTENDANCE("Labour Attendance"),
-        TLR("Trade License TLR Report"),
-        MUTATION("Mutation Report"),
-        ASSESSMENT("House Tax Assessment Report"),
-        BUILDING_PERMISSION("Building Permission"),
+        TLR("Trade License TLR Report", "TLR"),
+        LAYOUT("Layout Report", "LP"),
+        MUTATION("Mutation Report", "MP"),
+        ASSESSMENT("House Tax Assessment Report", "AS"),
+        BUILDING_PERMISSION("Building Permission", "BP"),
         EPMIS("EPMIS Report"),
         HOUSE_TAX("House Tax Assessee Details"),
         JALASIRI("జలసిరి వర్క్స్ ఎంట్రీ"),
@@ -149,6 +152,7 @@ public class MainActivity extends Activity {
             switch (this) {
                 case EPANCHAYAT_REPORTS:
                 case TLR:
+                case LAYOUT:
                 case MUTATION:
                 case ASSESSMENT:
                 case BUILDING_PERMISSION:
@@ -162,9 +166,27 @@ public class MainActivity extends Activity {
         }
 
         final String title;
+        final String service;
 
         MenuSection(String title) {
+            this(title, null);
+        }
+
+        MenuSection(String title, String service) {
             this.title = title;
+            this.service = service;
+        }
+
+        boolean cachedDashboard() {
+            return this == TLR || this == LAYOUT;
+        }
+
+        String dashboardLabel() {
+            return this == TLR ? "TLR" : "Layout";
+        }
+
+        String cachePrefix() {
+            return service.toLowerCase(Locale.ROOT) + "_";
         }
     }
     private View menuExcelStatusCard;
@@ -260,7 +282,6 @@ public class MainActivity extends Activity {
         CrashReports.install(this);
         SharedPreferences appearance = getSharedPreferences(APPEARANCE, MODE_PRIVATE);
         darkTheme = appearance.getBoolean("dark", false);
-        appColor = appearance.getInt("color", DEFAULT_APP_COLOR);
         if (darkTheme) setTheme(R.style.AppThemeDark);
         super.onCreate(state);
         getWindow().setStatusBarColor(uiFill(Color.WHITE));
@@ -458,23 +479,21 @@ public class MainActivity extends Activity {
         int green = Color.green(color);
         boolean branded = green - Color.red(color) >= 8 && green - Color.blue(color) >= 4;
         if (darkTheme && Color.luminance(color) > .48f) {
-            return mixColor(0xff181a1b, branded ? appColor : color, .14f);
+            return mixColor(0xff181a1b, branded ? DEFAULT_APP_COLOR : color, .14f);
         }
-        if (!branded || appColor == DEFAULT_APP_COLOR) return color;
-        if (Color.luminance(color) > .48f) return mixColor(Color.WHITE, appColor, .13f);
-        return contrastAccent();
+        return color;
     }
 
     private int contrastAccent() {
-        return Color.luminance(appColor) > .18f ? mixColor(appColor, Color.BLACK, .44f) : appColor;
+        return Color.luminance(DEFAULT_APP_COLOR) > .18f ? mixColor(DEFAULT_APP_COLOR, Color.BLACK, .44f) : DEFAULT_APP_COLOR;
     }
 
     private int uiText(int color) {
         if (color == Color.WHITE) return color;
         boolean branded = Color.green(color) - Color.red(color) >= 8
                 && Color.green(color) - Color.blue(color) >= 4;
-        if (darkTheme) return branded ? mixColor(appColor, Color.WHITE, .70f) : mixColor(color, Color.WHITE, .75f);
-        return branded && appColor != DEFAULT_APP_COLOR ? contrastAccent() : color;
+        if (darkTheme) return branded ? mixColor(DEFAULT_APP_COLOR, Color.WHITE, .70f) : mixColor(color, Color.WHITE, .75f);
+        return color;
     }
 
     private GradientDrawable shape(int color, int radius, int stroke) {
@@ -775,8 +794,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (isMenuScreenOpen() && openMenuSection != null) {
-            showMenu(openMenuSection == MenuSection.TLR || openMenuSection == MenuSection.EPMIS
-                            || openMenuSection == MenuSection.MUTATION || openMenuSection == MenuSection.ASSESSMENT || openMenuSection == MenuSection.BUILDING_PERMISSION
+            showMenu(openMenuSection.service != null || openMenuSection == MenuSection.EPMIS
                     ? MenuSection.EPANCHAYAT_REPORTS : null);
             return;
         }
@@ -869,6 +887,8 @@ public class MainActivity extends Activity {
         }
         destroyTlrViews();
         reportBack = null;
+        // Returning from a detail page must reuse the work already started for this visit.
+        boolean enteringPanchayatReports = section == MenuSection.EPANCHAYAT_REPORTS && openMenuSection == null;
         openMenuSection = section;
         menuExcelStatusCard = null;
         menuExcelStatus = null;
@@ -895,8 +915,7 @@ public class MainActivity extends Activity {
 
         if (section == null) {
             for (MenuSection entry : MenuSection.values()) {
-                if (entry != MenuSection.SETTINGS && entry != MenuSection.TLR && entry != MenuSection.MUTATION
-                        && entry != MenuSection.ASSESSMENT && entry != MenuSection.BUILDING_PERMISSION
+                if (entry != MenuSection.SETTINGS && entry.service == null
                         && entry != MenuSection.EPMIS && entry != MenuSection.HOUSE_TAX
                         && entry != MenuSection.JALASIRI) {
                     addMenuTile(panel, entry);
@@ -918,6 +937,7 @@ public class MainActivity extends Activity {
                 case ERROR_REPORT: addErrorReportMenu(panel, page); break;
                 case EPANCHAYAT_REPORTS:
                     addMenuTile(panel, MenuSection.TLR);
+                    addMenuTile(panel, MenuSection.LAYOUT);
                     addMenuTile(panel, MenuSection.MUTATION);
                     addMenuTile(panel, MenuSection.ASSESSMENT);
                     addMenuTile(panel, MenuSection.BUILDING_PERMISSION);
@@ -925,7 +945,8 @@ public class MainActivity extends Activity {
                     addMenuTile(panel, MenuSection.HOUSE_TAX);
                     addMenuTile(panel, MenuSection.JALASIRI);
                     break;
-                case TLR: addTlrReport(panel); break;
+                case TLR:
+                case LAYOUT: addDashboardReport(panel, section); break;
                 case MUTATION:
                 case ASSESSMENT:
                 case BUILDING_PERMISSION:
@@ -935,8 +956,7 @@ public class MainActivity extends Activity {
             }
         }
 
-        if (section == MenuSection.TLR || section == MenuSection.MUTATION || section == MenuSection.ASSESSMENT
-                || section == MenuSection.BUILDING_PERMISSION) {
+        if (section != null && section.service != null) {
             page.addView(panel, new LinearLayout.LayoutParams(-1, 0, 1));
         } else {
             ScrollView scroll = new ScrollView(this);
@@ -945,29 +965,57 @@ public class MainActivity extends Activity {
         }
         menuScreenView = page;
         showFullScreenPage(page, null);
-        if (section == MenuSection.REPORTS || section == MenuSection.EPANCHAYAT_REPORTS) preloadOfficialReports();
-        if (section == MenuSection.TLR) syncTlr(panel, false);
-        if (section == MenuSection.MUTATION || section == MenuSection.ASSESSMENT
-                || section == MenuSection.BUILDING_PERMISSION) syncApplicationReport(panel, section, false);
+        if (section == MenuSection.REPORTS || section == MenuSection.EPANCHAYAT_REPORTS) {
+            preloadOfficialReports(enteringPanchayatReports);
+            preloadHouseTax();
+        }
+        if (section != null && section.service != null) {
+            if (section.cachedDashboard()) syncDashboard(panel, section, false);
+            else syncApplicationReport(panel, section, false);
+        }
     }
 
     private void openHouseTax() {
-        Runnable back = () -> showMenu(MenuSection.EPANCHAYAT_REPORTS);
-        LinearLayout panel = openPanchayatReportPage("House Tax Assessee Details", back);
+        LinearLayout panel = openPanchayatReportPage("House Tax Assessee Details",
+                () -> showMenu(MenuSection.EPANCHAYAT_REPORTS));
+        preloadHouseTax();
+        if (preloadedHouseTax == null) {
+            panel.addView(label("Set District, Mandal and Gram Panchayat in your GP profile.",
+                    15, 0xff34483b, false));
+            return;
+        }
+        panel.addView(preloadedHouseTax, new LinearLayout.LayoutParams(-1, 0, 1));
+        preloadedHouseTax = null;
+        preloadedHouseTaxPortal = null;
+    }
+
+    private void preloadHouseTax() {
+        String profile = tlrProfile();
+        if (preloadedHouseTax != null && profile.equals(preloadedHouseTaxProfile)) return;
+        clearHouseTaxPreload();
         String district = prefs.getString(PROFILE_DISTRICT, "").trim();
         String mandal = prefs.getString(PROFILE_MANDAL, "").trim();
         String village = prefs.getString(PROFILE_VILLAGE, "").trim();
-        if (district.isEmpty() || mandal.isEmpty() || village.isEmpty()) {
-            panel.addView(label("Set District, Mandal and Gram Panchayat in your GP profile.", 15, 0xff34483b, false));
-            return;
-        }
-        TextView searchAgain = addMenuItem(panel, "Search Another Record", this::openHouseTax);
+        if (district.isEmpty() || mandal.isEmpty() || village.isEmpty()) return;
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        TextView searchAgain = addMenuItem(content, "Search Another Record", this::openHouseTax);
         searchAgain.setEnabled(false);
         TextView status = label("Matching your GP profile on e-Panchayat…", 15, 0xff34483b, false);
-        panel.addView(status);
-        HouseTaxPortal portal = new HouseTaxPortal(this, status, searchAgain, back, district, mandal, village);
-        panel.addView(portal, new LinearLayout.LayoutParams(-1, 0, 1));
+        content.addView(status);
+        HouseTaxPortal portal = new HouseTaxPortal(this, status, searchAgain,
+                () -> showMenu(MenuSection.EPANCHAYAT_REPORTS), district, mandal, village);
+        content.addView(portal, new LinearLayout.LayoutParams(-1, 0, 1));
+        preloadedHouseTax = content;
+        preloadedHouseTaxPortal = portal;
+        preloadedHouseTaxProfile = profile;
         portal.loadUrl(HouseTaxPortal.URL);
+    }
+
+    private void clearHouseTaxPreload() {
+        if (preloadedHouseTaxPortal != null) preloadedHouseTaxPortal.close();
+        preloadedHouseTaxPortal = null;
+        preloadedHouseTax = null;
     }
 
     private static final class ReportData {
@@ -975,6 +1023,7 @@ public class MainActivity extends Activity {
         final List<String> headers;
         final List<List<String>> rows = new ArrayList<>();
         boolean spreadsheetPdf;
+        boolean showTotals;
         boolean styledExcel;
 
         ReportData(String title, String... headers) {
@@ -997,10 +1046,12 @@ public class MainActivity extends Activity {
             return;
         }
         try {
-            AttendanceReports reports = new AttendanceReports(this, prefs.getString(PROFILE_STATE, "Telangana"), profile);
+            AttendanceReports reports = new AttendanceReports(this, prefs.getString(PROFILE_STATE, "Telangana"), profile, darkTheme);
             reports.setVisibility(View.GONE);
             Runnable parentBack = this::showMenu;
             TextView entry = addMenuItem(panel, "Labour Daily Attendance", () -> {});
+            entry.setTextColor(panchayatHeadingColor());
+            entry.setTypeface(null, android.graphics.Typeface.BOLD);
             entry.setOnClickListener(v -> {
                 entry.setVisibility(View.GONE);
                 reports.setVisibility(View.VISIBLE);
@@ -1154,7 +1205,7 @@ public class MainActivity extends Activity {
             return;
         }
         View page = currentScreenView;
-        loadOfficialReport(profile, fields, mutation ? "MP" : section == MenuSection.BUILDING_PERMISSION ? "BP" : "AS", refresh, (table, message) -> {
+        loadOfficialReport(profile, fields, section, refresh, (table, message) -> {
             if (isFinishing() || isDestroyed() || page != currentScreenView || !profile.equals(tlrProfile()) || status.getParent() != content) return;
             if (table == null) {
                 status.setText(message);
@@ -1218,23 +1269,34 @@ public class MainActivity extends Activity {
         return report;
     }
 
-    private void addTlrReport(LinearLayout panel) {
-        addMenuItem(panel, "Sync Now", () -> syncTlr(panel, true));
-        addMenuItem(panel, "Open Official Dashboard", this::openTlrDashboard);
+    private void addDashboardReport(LinearLayout panel, MenuSection section) {
+        addMenuItem(panel, "Sync Now", () -> syncDashboard(panel, section, true));
+        addMenuItem(panel, "Open Official Dashboard", () -> openOfficialDashboard(section));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         panel.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
-        showCachedTlr(content, tlrProfile(), "");
     }
 
-    private void openTlrDashboard() {
+    private boolean layoutStateMatches() {
+        String state = TlrRoute.key(prefs.getString(PROFILE_STATE, "Telangana"));
+        return "telangana".equals(state) || "telanganastate".equals(state) || "తెలంగాణ".equals(state)
+                || "ts".equals(state) || "tg".equals(state);
+    }
+
+    private String savedDashboardUrl(MenuSection section, String profile) {
+        if (!section.cachedDashboard() || (section == MenuSection.LAYOUT && !layoutStateMatches())) return "";
+        String prefix = section.cachePrefix();
+        return profile.equals(prefs.getString(prefix + "profile", "")) ? prefs.getString(prefix + "url", "") : "";
+    }
+
+    private void openOfficialDashboard(MenuSection section) {
         String profile = tlrProfile();
         String[] fields = profile.split(Pattern.quote("|"), -1);
-        String reportUrl = profile.equals(prefs.getString("tlr_profile", ""))
-                ? prefs.getString("tlr_url", "") : "";
-        LinearLayout panel = openPanchayatReportPage("Official TLR Dashboard", () -> showMenu(MenuSection.TLR));
-        if (fields.length != 4 || !TlrRoute.matchesReport(reportUrl, fields[0], fields[1], fields[2])) {
-            panel.addView(label("Sync the TLR report for your profile first.", 15, 0xff34483b, false));
+        String reportUrl = savedDashboardUrl(section, profile);
+        LinearLayout panel = openPanchayatReportPage("Official " + section.dashboardLabel() + " Dashboard",
+                () -> showMenu(section));
+        if (fields.length != 4 || !TlrRoute.matchesStage(reportUrl, 4, fields[0], fields[1], fields[2], section.service)) {
+            panel.addView(label("Sync the " + section.dashboardLabel() + " report for your profile first.", 15, 0xff34483b, false));
             return;
         }
         android.webkit.WebView dashboard = createTlrReader();
@@ -1256,7 +1318,7 @@ public class MainActivity extends Activity {
                 if (!openingReport && TlrSource.HOME.equals(url)) {
                     openingReport = true;
                     view.loadUrl(reportUrl, Collections.singletonMap("Referer", TlrSource.HOME));
-                } else if (TlrRoute.matchesReport(url, fields[0], fields[1], fields[2])) {
+                } else if (TlrRoute.matchesStage(url, 4, fields[0], fields[1], fields[2], section.service)) {
                     PanchayatReportStyle.applyPortalHeadings(view);
                     view.evaluateJavascript("(function(){var style=document.createElement('style');"
                             + "style.textContent='body *{pointer-events:none!important;user-select:none!important}';"
@@ -1327,40 +1389,41 @@ public class MainActivity extends Activity {
     }
 
     private void prepareReportProfile(String profile) {
-        if (!profile.equals(preloadProfile)) {
+        String scope = prefs.getString(PROFILE_STATE, "Telangana") + "|" + profile;
+        if (!scope.equals(preloadProfile)) {
             reportPreload.clear();
-            preloadProfile = profile;
+            preloadProfile = scope;
         }
     }
 
-    private void preloadOfficialReports() {
+    private void preloadOfficialReports(boolean refresh) {
         String profile = tlrProfile();
         String[] fields = profile.split(Pattern.quote("|"), -1);
         if (fields.length != 4 || fields[0].isEmpty() || fields[1].isEmpty() || fields[2].isEmpty()) return;
         OfficialReportPreload.Result ignored = (report, message) -> {};
         if (fields[3].matches("[0-9]+")) {
-            loadOfficialReport(profile, fields, "TLR", false, ignored);
-            loadOfficialEpmis(profile, fields, EpmisLevel.PANCHAYAT, false, ignored);
+            loadOfficialReport(profile, fields, MenuSection.TLR, refresh, ignored);
+            loadOfficialEpmis(profile, fields, EpmisLevel.PANCHAYAT, refresh, ignored);
         } else {
-            loadOfficialEpmis(profile, fields, EpmisLevel.MANDAL, false, ignored);
+            loadOfficialEpmis(profile, fields, EpmisLevel.MANDAL, refresh, ignored);
         }
-        for (String service : new String[]{"MP", "AS", "BP"}) {
-            loadOfficialReport(profile, fields, service, false, ignored);
+        if (layoutStateMatches()) loadOfficialReport(profile, fields, MenuSection.LAYOUT, refresh, ignored);
+        for (MenuSection section : new MenuSection[]{MenuSection.MUTATION, MenuSection.ASSESSMENT, MenuSection.BUILDING_PERMISSION}) {
+            loadOfficialReport(profile, fields, section, refresh, ignored);
         }
     }
 
-    private void loadOfficialReport(String profile, String[] fields, String service, boolean refresh,
+    private void loadOfficialReport(String profile, String[] fields, MenuSection section, boolean refresh,
                                     OfficialReportPreload.Result result) {
         prepareReportProfile(profile);
-        String url = "TLR".equals(service) && profile.equals(prefs.getString("tlr_profile", ""))
-                ? prefs.getString("tlr_url", "") : "";
-        reportPreload.load(service, refresh, callback -> {
-            TlrSource source = new TlrSource(this, fields[0], fields[1], fields[2], fields[3], service, (table, message) -> {
-                if (table != null && "TLR".equals(service)) {
+        String url = savedDashboardUrl(section, profile);
+        reportPreload.load(section.service, refresh, callback -> {
+            TlrSource source = new TlrSource(this, fields[0], fields[1], fields[2], fields[3], section.service, (table, message) -> {
+                if (table != null && section.cachedDashboard()) {
                     try {
                         table.put("date", new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date()));
                     } catch (org.json.JSONException error) {
-                        callback.ready(null, "Could not date the official TLR report.");
+                        callback.ready(null, "Could not date the official " + section.dashboardLabel() + " report.");
                         return;
                     }
                 }
@@ -1396,67 +1459,94 @@ public class MainActivity extends Activity {
         }, result);
     }
 
-    private void syncTlr(LinearLayout panel, boolean refresh) {
+    private void syncDashboard(LinearLayout panel, MenuSection section, boolean refresh) {
         LinearLayout content = (LinearLayout) panel.getChildAt(panel.getChildCount() - 1);
         String profile = tlrProfile();
         String[] fields = profile.split(Pattern.quote("|"), -1);
-        if (fields.length != 4 || fields[0].isEmpty() || fields[1].isEmpty() || fields[2].isEmpty()
-                || !fields[3].matches("[0-9]+")) {
-            showCachedTlr(content, profile, "Enter District, Mandal, Gram Panchayat, and LGD Code in your profile.");
+        String title = section.dashboardLabel();
+        if (section == MenuSection.LAYOUT && !layoutStateMatches()) {
+            content.removeAllViews();
+            content.addView(label("Layout Report is available for Telangana GP profiles.", 15, 0xff34483b, true));
             return;
         }
-        showCachedTlr(content, profile, "Verifying the official TLR report…");
+        if (fields.length != 4 || fields[0].isEmpty() || fields[1].isEmpty() || fields[2].isEmpty()
+                || (section == MenuSection.TLR && !fields[3].matches("[0-9]+"))) {
+            content.removeAllViews();
+            content.addView(label(section == MenuSection.TLR
+                    ? "Enter District, Mandal, Gram Panchayat, and LGD Code in your profile."
+                    : "Enter District, Mandal, and Gram Panchayat in your GP profile.", 15, 0xff34483b, true));
+            return;
+        }
+        prepareReportProfile(profile);
+        // A completed preload calls us back immediately. Avoid creating two WebViews for the same table.
+        if (refresh || !reportPreload.isReady(section.service)) {
+            showCachedDashboard(content, section, profile, "Verifying the official " + title + " report…");
+        }
         View page = currentScreenView;
-        loadOfficialReport(profile, fields, "TLR", refresh, (table, message) -> {
-            if (isFinishing() || isDestroyed() || page != currentScreenView || !profile.equals(tlrProfile())) return;
+        loadOfficialReport(profile, fields, section, refresh, (table, message) -> {
+            if (isFinishing() || isDestroyed() || page != currentScreenView || !profile.equals(tlrProfile())
+                    || (section == MenuSection.LAYOUT && !layoutStateMatches())) return;
             if (table == null) {
-                showCachedTlr(content, profile, message);
+                String prefix = section.cachePrefix();
+                boolean hasSaved = profile.equals(prefs.getString(prefix + "profile", ""));
+                showCachedDashboard(content, section, profile, hasSaved ? message + " Showing the last saved report." : message);
                 return;
             }
             try {
+                String prefix = section.cachePrefix();
                 String serialized = table.toString();
-                if (!profile.equals(prefs.getString("tlr_profile", ""))
-                        || !serialized.equals(prefs.getString("tlr_report", ""))) {
-                    prefs.edit().putString("tlr_profile", profile).putString("tlr_url", table.getString("url"))
-                            .putString("tlr_report", serialized).apply();
-                    saveTlrLocally(tlrData(table));
+                if (!profile.equals(prefs.getString(prefix + "profile", ""))
+                        || !serialized.equals(prefs.getString(prefix + "report", ""))) {
+                    ReportData report = dashboardData(section, table);
+                    prefs.edit().putString(prefix + "profile", profile).putString(prefix + "url", table.getString("url"))
+                            .putString(prefix + "report", serialized).apply();
+                    saveDashboardLocally(section, report);
                 }
-                showCachedTlr(content, profile, "Verified and synced");
+                showCachedDashboard(content, section, profile, section == MenuSection.LAYOUT
+                        ? "Verified GP report" : "Verified and synced");
             } catch (org.json.JSONException malformed) {
-                showCachedTlr(content, profile, "Could not save the verified report.");
+                showCachedDashboard(content, section, profile, "Could not save the verified report.");
             }
         });
-
     }
 
-    private void showCachedTlr(LinearLayout content, String profile, String message) {
+    private void showCachedDashboard(LinearLayout content, MenuSection section, String profile, String message) {
         if (tlrTableView != null) {
             destroyTlrView(tlrTableView);
             tlrTableView = null;
         }
         content.removeAllViews();
         if (!message.isEmpty()) content.addView(label(message, 15, 0xff34483b, true));
-        if (!profile.equals(prefs.getString("tlr_profile", ""))) return;
+        String prefix = section.cachePrefix();
+        if (!profile.equals(prefs.getString(prefix + "profile", ""))) return;
         try {
-            ReportData report = tlrData(new JSONObject(prefs.getString("tlr_report", "")));
-            TextView heading = label(report.title + " · " + report.rows.size() + " records",
-                    16, panchayatHeadingColor(), true);
+            ReportData report = dashboardData(section, new JSONObject(prefs.getString(prefix + "report", "")));
+            String count = report.rows.size() + " records";
+            if (section == MenuSection.LAYOUT) {
+                String[] fields = profile.split(Pattern.quote("|"), -1);
+                count = fields[0] + " · " + fields[1] + " · " + fields[2] + "\n"
+                        + (report.rows.isEmpty() ? "No applications" : "Applications: " + report.rows.size());
+            }
+            TextView heading = label(report.title + " · " + count, 16, panchayatHeadingColor(), true);
             heading.setTextColor(panchayatHeadingColor());
             content.addView(heading);
             content.addView(exportButtons(report));
             tlrTableView = createTlrReader();
             content.addView(tlrTableView, new LinearLayout.LayoutParams(-1, 0, 1));
-            tlrTableView.loadDataWithBaseURL(null, TlrTableHtml.renderBlueWithTotals(report.headers, report.rows), "text/html", "UTF-8", null);
+            String html = report.showTotals ? TlrTableHtml.renderBlueWithTotals(report.headers, report.rows)
+                    : TlrTableHtml.renderBlue(report.headers, report.rows);
+            tlrTableView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
         } catch (org.json.JSONException malformed) {
-            content.addView(label("The saved TLR report could not be read.", 15, 0xff34483b, false));
+            content.addView(label("The saved " + section.dashboardLabel() + " report could not be read.", 15, 0xff34483b, false));
         }
     }
 
-    private ReportData tlrData(JSONObject json) throws org.json.JSONException {
+    private ReportData dashboardData(MenuSection section, JSONObject json) throws org.json.JSONException {
         JSONArray headers = json.getJSONArray("headers");
         String[] names = new String[headers.length()];
         for (int i = 0; i < names.length; i++) names[i] = headers.getString(i);
-        ReportData report = new ReportData("TLR " + json.getString("date"), names);
+        ReportData report = new ReportData(section.dashboardLabel() + " " + json.getString("date"), names);
+        report.showTotals = section == MenuSection.TLR;
         report.spreadsheetPdf = true;
         JSONArray rows = json.getJSONArray("rows");
         for (int i = 0; i < rows.length(); i++) {
@@ -1468,9 +1558,10 @@ public class MainActivity extends Activity {
         return report;
     }
 
-    private void saveTlrLocally(ReportData report) {
+    private void saveDashboardLocally(MenuSection section, ReportData report) {
+        String folder = section.service.toLowerCase(Locale.ROOT);
         new Thread(() -> {
-            File directory = new File(getFilesDir(), "tlr");
+            File directory = new File(getFilesDir(), folder);
             if (!directory.isDirectory() && !directory.mkdirs()) return;
             File target = new File(directory, report.title.replace(' ', '_') + ".xlsx");
             android.util.AtomicFile file = new android.util.AtomicFile(target);
@@ -1485,10 +1576,10 @@ public class MainActivity extends Activity {
                 file.finishWrite(output);
             } catch (IOException failure) {
                 if (output != null) file.failWrite(output);
-                runOnUiThread(() -> Toast.makeText(this, "TLR synced, but the Excel copy could not be saved.",
+                runOnUiThread(() -> Toast.makeText(this, section.dashboardLabel() + " synced, but the Excel copy could not be saved.",
                         Toast.LENGTH_LONG).show());
             }
-        }, "tlr-excel-save").start();
+        }, folder + "-excel-save").start();
     }
 
     private static final String ERROR_EXCEL = "Excel";
@@ -2015,7 +2106,10 @@ public class MainActivity extends Activity {
         goBack.setGravity(Gravity.CENTER);
         heading.addView(goBack, new LinearLayout.LayoutParams(dp(44), dp(44)));
         goBack.setOnClickListener(v -> onBackPressed());
-        if (panchayatReport) {
+        if (panchayatReport && "Labour Attendance".equals(title)) {
+            TextView headingTitle = label(title, 20, panchayatHeadingColor(), true);
+            heading.addView(headingTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        } else if (panchayatReport) {
             addGreenHeader(heading, title);
         } else {
             TextView headingTitle = label(title, 19, 0xff194b34, true);
@@ -2132,7 +2226,7 @@ public class MainActivity extends Activity {
             boolean saved;
             try (OutputStream output = getContentResolver().openOutputStream(destination, "wt")) {
                 if (output == null) throw new IOException("No writable destination");
-                if (pdf && report.spreadsheetPdf) ReportExport.tablePdf(output, report.title, report.headers, report.rows);
+                if (pdf && report.spreadsheetPdf) ReportExport.tablePdf(output, report.title, report.headers, report.rows, report.showTotals);
                 else if (pdf) ReportExport.pdf(output, report.title, report.headers, report.rows);
                 else ReportExport.excel(output, report.title, report.headers, report.rows, report.styledExcel);
                 saved = true;
@@ -2160,18 +2254,6 @@ public class MainActivity extends Activity {
             getSharedPreferences(APPEARANCE, MODE_PRIVATE).edit().putBoolean("dark", enabled).apply();
             recreate();
         });
-        LinearLayout colorRow = new LinearLayout(this);
-        colorRow.setGravity(Gravity.CENTER_VERTICAL);
-        colorRow.setPadding(dp(10), dp(8), dp(10), dp(8));
-        colorRow.addView(label("App Color", 16, 0xff23302a, true), new LinearLayout.LayoutParams(0, -2, 1));
-        TextView swatch = label("◉", 24, Color.WHITE, true);
-        swatch.setGravity(Gravity.CENTER);
-        swatch.setTextColor(Color.luminance(appColor) > .45f ? Color.BLACK : Color.WHITE);
-        swatch.setBackgroundColor(appColor);
-        colorRow.addView(swatch, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        colorRow.setContentDescription("App Color, open color picker");
-        colorRow.setOnClickListener(v -> showAppColorPicker());
-        panel.addView(colorRow);
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                         != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -2180,62 +2262,15 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void showAppColorPicker() {
-        LinearLayout picker = new LinearLayout(this);
-        picker.setOrientation(LinearLayout.VERTICAL);
-        picker.setPadding(dp(20), dp(12), dp(20), dp(12));
-        TextView preview = new TextView(this);
-        preview.setGravity(Gravity.CENTER);
-        picker.addView(preview, new LinearLayout.LayoutParams(-1, dp(52)));
-        SeekBar red = colorSlider(picker, "Red", Color.red(appColor));
-        SeekBar green = colorSlider(picker, "Green", Color.green(appColor));
-        SeekBar blue = colorSlider(picker, "Blue", Color.blue(appColor));
-        SeekBar.OnSeekBarChangeListener listener = new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
-                int color = Color.rgb(red.getProgress(), green.getProgress(), blue.getProgress());
-                preview.setBackgroundColor(color);
-                preview.setTextColor(Color.luminance(color) > .18f ? Color.BLACK : Color.WHITE);
-                preview.setText(String.format(Locale.ROOT, "#%06X", color & 0xffffff));
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override public void onStopTrackingTouch(SeekBar bar) {}
-        };
-        red.setOnSeekBarChangeListener(listener);
-        green.setOnSeekBarChangeListener(listener);
-        blue.setOnSeekBarChangeListener(listener);
-        listener.onProgressChanged(red, red.getProgress(), false);
-        new AlertDialog.Builder(this).setTitle("App Color").setView(picker)
-                .setNegativeButton("Cancel", null)
-                .setNeutralButton("Default", (dialog, which) -> saveAppColor(DEFAULT_APP_COLOR))
-                .setPositiveButton("Apply", (dialog, which) ->
-                        saveAppColor(Color.rgb(red.getProgress(), green.getProgress(), blue.getProgress())))
-                .show();
-    }
-
-    private SeekBar colorSlider(LinearLayout picker, String name, int value) {
-        picker.addView(label(name, 14, 0xff23302a, true));
-        SeekBar slider = new SeekBar(this);
-        slider.setContentDescription(name);
-        slider.setMax(255);
-        slider.setProgress(value);
-        picker.addView(slider);
-        return slider;
-    }
-
-    private void saveAppColor(int color) {
-        getSharedPreferences(APPEARANCE, MODE_PRIVATE).edit().putInt("color", color).apply();
-        recreate();
-    }
-
     private void styleMenuBox(TextView label) {
-        label.setTextColor(darkTheme ? mixColor(appColor, Color.WHITE, .75f) : contrastAccent());
+        label.setTextColor(darkTheme ? mixColor(DEFAULT_APP_COLOR, Color.WHITE, .75f) : contrastAccent());
         label.setBackground(menuBoxBackground());
     }
 
     private GradientDrawable menuBoxBackground() {
         GradientDrawable background = new GradientDrawable();
-        background.setColor(mixColor(darkTheme ? 0xff181a1b : Color.WHITE, appColor, darkTheme ? .22f : .12f));
-        background.setStroke(dp(1), appColor);
+        background.setColor(mixColor(darkTheme ? 0xff181a1b : Color.WHITE, DEFAULT_APP_COLOR, darkTheme ? .22f : .12f));
+        background.setStroke(dp(1), DEFAULT_APP_COLOR);
         background.setCornerRadius(dp(14));
         return background;
     }
@@ -2297,7 +2332,7 @@ public class MainActivity extends Activity {
 
         TextView title = label(section.title, 16, Color.rgb(25, 75, 52), true);
         title.setTextColor(section.usesPanchayatReportStyle() ? panchayatHeadingColor()
-                : darkTheme ? mixColor(appColor, Color.WHITE, .75f) : contrastAccent());
+                : darkTheme ? mixColor(DEFAULT_APP_COLOR, Color.WHITE, .75f) : contrastAccent());
         tile.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         TextView arrow = label("›", 25, Color.rgb(87, 119, 100), false);
         arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -2322,7 +2357,6 @@ public class MainActivity extends Activity {
     private void addReportsMenu(LinearLayout panel) {
         addMenuItem(panel, "▤  Paid List", () -> showDemandReport(true));
         addMenuItem(panel, "▤  Unpaid List", () -> showDemandReport(false));
-        addMenuTile(panel, MenuSection.LABOUR_ATTENDANCE);
     }
 
     private void addExcelFilesMenu(LinearLayout panel) {
@@ -5725,6 +5759,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         reportPreload.clear();
+        clearHouseTaxPreload();
         destroyTlrViews();
         stopFirestoreListener();
         super.onDestroy();

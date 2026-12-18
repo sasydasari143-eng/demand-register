@@ -19,8 +19,11 @@ final class TlrSource {
     static final String HOME = "https://epanchayat.telangana.gov.in/cs";
     private static final String[] LGD = {"lgd", "lgdcode", "gplgdcode", "grampanchayatlgdcode"};
     private static final String READ_LINKS =
-            "(function(){return JSON.stringify(Array.from(document.querySelectorAll('#tableID a[href]'))"
-            + ".map(a=>[a.textContent.trim(),a.href]));})()";
+            "(function(){var t=document.getElementById('tableID');if(!t)return null;"
+            + "var roots=[t];if(window.jQuery&&jQuery.fn.dataTable&&jQuery.fn.dataTable.isDataTable(t))"
+            + "roots=jQuery(t).DataTable().rows().nodes().toArray();"
+            + "var links=[];roots.forEach(r=>r.querySelectorAll('a[href]').forEach(a=>"
+            + "links.push([a.textContent.trim(),a.href])));return JSON.stringify(links);})()";
     private static final String READ_REPORT =
             "(function(){var t=document.getElementById('tableID');if(!t||!t.tHead)return null;"
             + "var text=e=>(e.innerText||e.textContent||'').trim();"
@@ -84,6 +87,7 @@ final class TlrSource {
     TlrSource(Context context, String district, String mandal, String village, String lgd, String service, Result result) {
         this.service = service;
         switch (service) {
+            case "LP": this.reportTitle = "Layout"; break;
             case "BP": this.reportTitle = "Building Permission"; break;
             case "AS": this.reportTitle = "House Tax Assessment"; break;
             case "MP": this.reportTitle = "Mutation"; break;
@@ -150,12 +154,13 @@ final class TlrSource {
                     if (stage == 4) {
                         JSONObject table = new JSONObject((String) decoded);
                         if (verified(table, district, mandal, village, lgd, service)) {
+                            if ("LP".equals(service)) table = layoutColumns(table);
                             table.put("url", url);
                             finish(table, "");
                             return;
                         }
                     } else {
-                        String candidate = nextLink(new JSONArray((String) decoded));
+                        String candidate = nextLink(new JSONArray((String) decoded), stage, district, mandal, village, service);
                         if (candidate != null) {
                             load(stage + 1, candidate);
                             return;
@@ -170,7 +175,8 @@ final class TlrSource {
         });
     }
 
-    private String nextLink(JSONArray links) throws org.json.JSONException {
+    static String nextLink(JSONArray links, int stage, String district, String mandal, String village, String service)
+            throws org.json.JSONException {
         String wanted = stage == 1 ? district : stage == 2 ? mandal : village;
         String unique = null;
         for (int i = 0; i < links.length(); i++) {
@@ -189,7 +195,7 @@ final class TlrSource {
         return verified(table, district, mandal, village, lgd, "TLR");
     }
 
-    private static boolean verified(JSONObject table, String district, String mandal, String village, String lgd,
+    static boolean verified(JSONObject table, String district, String mandal, String village, String lgd,
             String serviceCode) throws org.json.JSONException {
         JSONArray headers = table.getJSONArray("headers");
         JSONArray rows = table.getJSONArray("rows");
@@ -209,19 +215,46 @@ final class TlrSource {
         for (int i = 0; i < rows.length(); i++) {
             JSONArray row = rows.getJSONArray(i);
             String serviceName = TlrRoute.key(row.optString(service));
-            boolean sameService = "BP".equals(serviceCode)
-                    ? "bp".equals(serviceName) || "buildingpermissions".equals(serviceName)
-                    : "MP".equals(serviceCode)
-                    ? "mp".equals(serviceName) || "mutationpermissions".equals(serviceName)
-                    : "AS".equals(serviceCode)
-                            ? "as".equals(serviceName) || "assessment".equals(serviceName)
-                                    || "housetaxassessment".equals(serviceName)
-                            : "tlr".equals(serviceName) || "tradelicenserenewal".equals(serviceName);
             if (row.length() != headers.length() || !TlrRoute.same(village, row.optString(gp))
-                    || !sameService
+                    || !matchesService(serviceCode, serviceName)
                     || (lgdColumn >= 0 && !lgd.equals(row.optString(lgdColumn)))) return false;
         }
         return true;
+    }
+
+    private static boolean matchesService(String code, String name) {
+        switch (code) {
+            case "LP": return "lp".equals(name) || "layoutpermission".equals(name) || "layoutpermissions".equals(name);
+            case "BP": return "bp".equals(name) || "buildingpermissions".equals(name);
+            case "MP": return "mp".equals(name) || "mutationpermissions".equals(name);
+            case "AS": return "as".equals(name) || "assessment".equals(name) || "housetaxassessment".equals(name);
+            case "TLR": return "tlr".equals(name) || "tradelicenserenewal".equals(name);
+            default: return false;
+        }
+    }
+
+    // Keep only the requested fields, after validating the service, location and full row count.
+    static JSONObject layoutColumns(JSONObject table) throws org.json.JSONException {
+        JSONArray source = table.getJSONArray("headers");
+        int[] columns = {
+                column(source, "slno", "serialnumber", "sno"),
+                column(source, "nameofthegp", "gpname", "grampanchayatname", "panchayatname"),
+                column(source, "applicationnumber", "applicationno"),
+                column(source, "applicantname", "nameoftheapplicant"),
+                column(source, "dateofsubmissionofapplication", "applicationsubmissiondate", "dateofsubmission", "applicationdate")
+        };
+        for (int index : columns) if (index < 0) throw new org.json.JSONException("Missing Layout report column");
+        JSONArray headers = new JSONArray().put("Serial Number").put("GP Name").put("Application Number")
+                .put("Applicant Name").put("Application Submission Date");
+        JSONArray rows = table.getJSONArray("rows");
+        JSONArray selected = new JSONArray();
+        for (int i = 0; i < rows.length(); i++) {
+            JSONArray row = rows.getJSONArray(i);
+            JSONArray cells = new JSONArray();
+            for (int index : columns) cells.put(row.getString(index));
+            selected.put(cells);
+        }
+        return new JSONObject().put("headers", headers).put("rows", selected);
     }
 
     private static boolean factMatches(JSONArray facts, String expected, String... labels)

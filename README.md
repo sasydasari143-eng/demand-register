@@ -17,6 +17,7 @@ Demand Register is an Android app for Gram Panchayat staff who maintain village 
 | Review collections and arrears | Open paid and unpaid reports for online or offline demand. The paid report shows recorded collections and the demand total separately. |
 | Share a register | Sign in to Firebase and import a phone-selected Excel workbook into Firestore as online or offline demand. |
 | Remove a cloud import | Re-enter your Firebase credentials, select a workbook, and confirm permanent deletion. Matching online and offline rows and their change history are removed from Firestore. The original Excel file stays on the phone. |
+| Review layout applications | Under e-Panchayat Reports, open Layout Report below Trade License TLR Report. The app preloads the Telangana GP dashboard for your profile. Sync Now refreshes this report. Export the five displayed fields to Excel or PDF. |
 | Export cloud records | Save a CSV file that can be opened in Excel or Google Sheets. |
 
 ## App previews
