@@ -1,0 +1,30 @@
+name: Build Demand Register 2.2.6
+on: push
+permissions:
+  contents: read
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Restore Firebase build configuration from 2.2.5
+        run: |
+          curl --fail --silent --show-error --location             https://github.com/sasydasari143-eng/demand-register/releases/download/v2.2.5/DemandRegister-2.2.5-Release.apk             --output previous.apk
+          echo '24da9b62e2ff71eb76e31ece19622d982e2745cc0f8db94afa6460154e257d19  previous.apk' | sha256sum --check
+          aapt2_path=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)
+          python .github/firebase-from-apk.py "$aapt2_path" previous.apk app/google-services.json
+      - name: Assemble APK using the runner JDK
+        run: |
+          rm gradle/gradle-daemon-jvm.properties
+          bash gradlew --no-daemon assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: demand-register-2.2.6-firebase-unsigned
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
