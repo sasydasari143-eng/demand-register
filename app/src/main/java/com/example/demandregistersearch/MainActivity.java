@@ -264,6 +264,7 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         CrashReports.install(this);
+        PortalSession.init(this);
         SharedPreferences appearance = getSharedPreferences(APPEARANCE, MODE_PRIVATE);
         darkTheme = appearance.getBoolean("dark", false);
         if (darkTheme) setTheme(R.style.AppThemeDark);
@@ -875,7 +876,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (section == MenuSection.EPANCHAYAT_SITE) {
-            openHubEntry(false);
+            openHubEntry(PortalSession.isPrimaryLoggedIn());
             return;
         }
         if (section == MenuSection.JALASIRI) {
@@ -3050,12 +3051,14 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        PortalSession.onAppResume(this);
         boolean fromNotification = ReleaseUpdates.OPEN_UPDATE.equals(getIntent().getAction());
         if (fromNotification) getIntent().setAction(null);
         updatePrompt.resume(fromNotification);
     }
 
     @Override protected void onPause() {
+        PortalSession.flushCookies();
         updatePrompt.pause();
         super.onPause();
     }

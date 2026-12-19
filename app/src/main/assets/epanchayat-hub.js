@@ -502,7 +502,7 @@
 
         // E. GP Monitoring New (/GPMWEBNEW/UI/Home)
         if (host.includes('tgprepanchayat.telangana.gov.in') && /\/gpmwebnew\/ui\/home/i.test(path)) {
-            const navUl = document.querySelector('#sidebar-nav, .sidebar-nav, .sidebar ul');
+            const navUl = document.querySelector('#sidebar-nav, .sidebar-nav, .sidebar ul, nav ul');
             const items = parseListMenu(navUl, location.href);
             if (items.length > 0) {
                 return { screen: 'module_menu', moduleTitle: 'GP Monitoring New', items, url: location.href };
@@ -511,7 +511,7 @@
 
         // F. GP Monitoring Old (/PSPerformance/DynamicReportsMenu...)
         if (host.includes('tgprepanchayat.telangana.gov.in') && /\/psperformance\/dynamicreportsmenu/i.test(path)) {
-            const ul = document.querySelector('.sidebar-menu, aside ul.nav, .sidebar ul');
+            const ul = document.querySelector('.sidebar-menu, aside ul.nav, .sidebar ul, nav ul');
             const items = parseListMenu(ul, location.href);
             const reportLinks = [];
             document.querySelectorAll('a[href*="Report"], a[href*=".aspx"]').forEach(a => {
@@ -533,7 +533,7 @@
 
         // G. HRMS (/hrmsdemo/home)
         if (host.includes('tgprepanchayat.telangana.gov.in') && /\/hrmsdemo\//i.test(path)) {
-            const ul = document.querySelector('.sidebar-menu, aside ul');
+            const ul = document.querySelector('.sidebar-menu, aside ul, nav ul');
             const items = parseListMenu(ul, location.href);
             if (items.length > 0) {
                 return { screen: 'module_menu', moduleTitle: 'HRMS', items, url: location.href };

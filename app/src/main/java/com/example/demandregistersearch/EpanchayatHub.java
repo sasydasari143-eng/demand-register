@@ -84,6 +84,7 @@ final class EpanchayatHub extends FrameLayout {
 
     private boolean webVisible;
     private boolean disposed;
+    private boolean restartingLogin;
     private String activeScreen = "";
     private String lastCaptchaUrl = "";
     private String pendingAlert = "";
@@ -95,6 +96,10 @@ final class EpanchayatHub extends FrameLayout {
     private JSONObject lastDashboard;
     private final Deque<MenuFrame> menuStack = new ArrayDeque<>();
     private String searchQuery = "";
+    private String hubFilter = "all";
+    private String selectedHeadingTab = "";
+    private String selectedLeafTab = "all";
+    private JSONObject lastNativePage;
     private boolean suppressYearChange;
 
     // Form input references
@@ -142,6 +147,7 @@ final class EpanchayatHub extends FrameLayout {
         this.openJalasiriAction = openJalasiriAction;
         this.restartLogin = restartLogin;
         this.bridgeScript = readAsset(context, "epanchayat-hub.js");
+        PortalSession.init(context);
 
         web = createWebView();
         addView(web, new LayoutParams(-1, -1));
@@ -206,10 +212,10 @@ final class EpanchayatHub extends FrameLayout {
         bodyContent.setOrientation(LinearLayout.VERTICAL);
         bodyContent.setPadding(dp(14), dp(10), dp(14), dp(22));
         bodyScroll.addView(bodyContent, new FrameLayout.LayoutParams(-1, -2));
-        bodyHost.addView(bodyScroll, new LayoutParams(-1, -1));
-        nativeRoot.addView(bodyHost, new LayoutParams(-1, 0, 1));
+        bodyHost.addView(bodyScroll, new FrameLayout.LayoutParams(-1, -1));
+        nativeRoot.addView(bodyHost, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        addView(nativeRoot, new LayoutParams(-1, -1));
+        addView(nativeRoot, new FrameLayout.LayoutParams(-1, -1));
 
         renderConnecting(PortalSession.isPrimaryLoggedIn()
                 ? "Resuming your ePanchayat session..."
@@ -222,22 +228,25 @@ final class EpanchayatHub extends FrameLayout {
         new AlertDialog.Builder(getContext())
                 .setTitle("Logout")
                 .setMessage("Log out from Telangana ePanchayat? This also logs out Jalasiri Works.")
-                .setPositiveButton("Logout", (d, w) -> {
-                    if (webVisible) toggleWeb(false);
-                    lastHubState = null;
-                    lastNativePageSignature = "";
-                    lastPopupShown = "";
-                    menuStack.clear();
-                    renderConnecting("Logging out safely...");
-                    web.loadUrl(PortalSession.LOGOUT_URL);
-                    mainHandler.postDelayed(() -> PortalSession.clear(() -> mainHandler.post(() -> {
-                        if (disposed) return;
-                        web.loadUrl(PortalSession.START_URL);
-                        mainHandler.postDelayed(loadTimeout, 25000);
-                    })), 700);
-                })
+                .setPositiveButton("Logout", (d, w) -> performHubLogout())
                 .setNegativeButton("Cancel", null)
                 .show();
+    }
+
+    private void performHubLogout() {
+        if (webVisible) toggleWeb(false);
+        lastHubState = null;
+        lastNativePageSignature = "";
+        lastPopupShown = "";
+        menuStack.clear();
+        renderConnecting("Logging out safely...");
+        web.loadUrl(PortalSession.LOGOUT_URL);
+        mainHandler.postDelayed(() -> PortalSession.clear(getContext(), () -> mainHandler.post(() -> {
+            if (disposed) return;
+            restartingLogin = false;
+            web.loadUrl(PortalSession.START_URL);
+            mainHandler.postDelayed(loadTimeout, 25000);
+        })), 700);
     }
 
     private void onRightHeaderTap() {
@@ -267,9 +276,16 @@ final class EpanchayatHub extends FrameLayout {
             return true;
         }
         if ("module_menu".equals(activeScreen)) {
+            if (!selectedHeadingTab.isEmpty()) {
+                selectedHeadingTab = "";
+                searchQuery = "";
+                renderCurrentMenuFrame();
+                return true;
+            }
             if (menuStack.size() > 1) {
                 menuStack.pop();
                 searchQuery = "";
+                selectedHeadingTab = "";
                 renderCurrentMenuFrame();
                 return true;
             }
@@ -296,12 +312,15 @@ final class EpanchayatHub extends FrameLayout {
     private void goToHubHome() {
         menuStack.clear();
         searchQuery = "";
+        selectedHeadingTab = "";
         lastDashboard = null;
         if (webVisible) toggleWeb(false);
         if (lastHubState != null) {
+            activeScreen = "hub_home";
             renderHubHome(lastHubState);
+        } else {
+            renderConnecting("Returning to ePanchayat Hub...");
         }
-        renderConnecting("Returning to ePanchayat Hub...");
         web.loadUrl(HOME_URL);
         mainHandler.removeCallbacks(loadTimeout);
         mainHandler.postDelayed(loadTimeout, 20000);
@@ -477,26 +496,33 @@ final class EpanchayatHub extends FrameLayout {
             switch (screen) {
                 case "dept_login":
                 case "otp":
-                    PortalSession.resetFlags();
-                    restartLogin.run();
+                    if (!restartingLogin) {
+                        restartingLogin = true;
+                        PortalSession.resetFlags(getContext());
+                        restartLogin.run();
+                    }
                     break;
                 case "secondary_login":
-                    PortalSession.markPrimaryLoggedIn();
+                    PortalSession.markPrimaryLoggedIn(getContext(), "epanchayat");
                     onSecondaryLogin(s);
                     break;
                 case "hub_home":
-                    PortalSession.markPrimaryLoggedIn();
+                    PortalSession.markPrimaryLoggedIn(getContext(), "epanchayat");
                     onHubHome(s);
                     break;
                 case "module_menu":
-                    PortalSession.markPrimaryLoggedIn();
+                    PortalSession.markPrimaryLoggedIn(getContext(), "epanchayat");
                     if (s.optString("url", "").toLowerCase().contains("/gpmwebnew/")) {
-                        PortalSession.markGpmLoggedIn();
+                        PortalSession.markGpmLoggedIn(getContext(), "epanchayat");
                     }
                     onModuleMenu(s);
                     break;
                 case "native_page":
                 case "page_view":
+                    PortalSession.markPrimaryLoggedIn(getContext(), "epanchayat");
+                    if (s.optString("url", "").toLowerCase().contains("/gpmwebnew/")) {
+                        PortalSession.markGpmLoggedIn(getContext(), "epanchayat");
+                    }
                     onNativePage(s);
                     break;
                 case "connecting":
@@ -710,16 +736,57 @@ final class EpanchayatHub extends FrameLayout {
             pill.setPadding(dp(12), dp(8), dp(12), dp(8));
             pill.setBackground(rounded(cardBg(), cardStroke(), 16));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.bottomMargin = dp(10);
+            lp.bottomMargin = dp(8);
             bodyContent.addView(pill, lp);
+        }
+
+        // Synced session status badge (confirms ePanchayat + Jalasiri share one active session)
+        if (PortalSession.isPrimaryLoggedIn()) {
+            String syncText = PortalSession.isGpmLoggedIn()
+                    ? "● Session synced: ePanchayat & Jalasiri (Full Access)"
+                    : "● Session synced with Jalasiri Works (Keep-Alive ON)";
+            TextView syncPill = text(syncText, 11, dark ? 0xff93e0b8 : SUCCESS_GREEN, true);
+            syncPill.setGravity(Gravity.CENTER);
+            syncPill.setPadding(dp(10), dp(5), dp(10), dp(5));
+            syncPill.setBackground(rounded(dark ? 0xff163326 : 0xffe4f5ec, dark ? 0xff275f44 : 0xffb3e3c9, 12));
+            LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, -2);
+            sp.bottomMargin = dp(8);
+            bodyContent.addView(syncPill, sp);
         }
 
         JSONArray mods = s.optJSONArray("modules");
         if (mods != null) {
-            LinearLayout row = null;
+            int directCount = 0;
+            int secondCount = 0;
             for (int i = 0; i < mods.length(); i++) {
                 JSONObject m = mods.optJSONObject(i);
                 if (m == null) continue;
+                if (m.optBoolean("needsSecondLogin", false)) secondCount++;
+                else directCount++;
+            }
+
+            List<TabItem> hubTabs = new ArrayList<>();
+            hubTabs.add(new TabItem("all", "All (" + mods.length() + ")"));
+            hubTabs.add(new TabItem("direct", "Direct (" + directCount + ")"));
+            hubTabs.add(new TabItem("second", "2nd Login (" + secondCount + ")"));
+            bodyContent.addView(buildSlidingTabStrip(hubTabs, hubFilter, key -> {
+                hubFilter = key;
+                renderHubHome(s);
+            }), margins(0, 0, 0, dp(10)));
+
+            List<JSONObject> visibleMods = new ArrayList<>();
+            for (int i = 0; i < mods.length(); i++) {
+                JSONObject m = mods.optJSONObject(i);
+                if (m == null) continue;
+                boolean needs2nd = m.optBoolean("needsSecondLogin", false);
+                if ("direct".equals(hubFilter) && needs2nd) continue;
+                if ("second".equals(hubFilter) && !needs2nd) continue;
+                visibleMods.add(m);
+            }
+
+            LinearLayout row = null;
+            for (int i = 0; i < visibleMods.size(); i++) {
+                JSONObject m = visibleMods.get(i);
                 if (i % 2 == 0) {
                     row = new LinearLayout(getContext());
                     row.setOrientation(LinearLayout.HORIZONTAL);
@@ -734,7 +801,7 @@ final class EpanchayatHub extends FrameLayout {
                 else tp.leftMargin = dp(4);
                 row.addView(tile, tp);
             }
-            if (mods.length() % 2 == 1 && row != null) {
+            if (visibleMods.size() % 2 == 1 && row != null) {
                 View spacer = new View(getContext());
                 LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, 1, 1);
                 sp.leftMargin = dp(4);
@@ -764,22 +831,7 @@ final class EpanchayatHub extends FrameLayout {
                 btn.setPadding(dp(10), dp(4), dp(10), dp(4));
                 btn.setOnClickListener(v -> {
                     if (isLogout) {
-                        new AlertDialog.Builder(getContext())
-                                .setTitle("Logout")
-                                .setMessage("Log out from Telangana ePanchayat? This also logs out Jalasiri Works.")
-                                .setPositiveButton("Logout", (d, w) -> {
-                                    lastHubState = null;
-                                    menuStack.clear();
-                                    renderConnecting("Logging out safely...");
-                                    web.loadUrl(PortalSession.LOGOUT_URL);
-                                    mainHandler.postDelayed(() -> PortalSession.clear(() -> mainHandler.post(() -> {
-                                        if (disposed) return;
-                                        web.loadUrl(PortalSession.START_URL);
-                                        mainHandler.postDelayed(loadTimeout, 25000);
-                                    })), 700);
-                                })
-                                .setNegativeButton("Cancel", null)
-                                .show();
+                        confirmHubLogout();
                     } else {
                         triggerForm(fIdx);
                     }
@@ -935,6 +987,7 @@ final class EpanchayatHub extends FrameLayout {
             currentModuleTitle = modTitle;
             currentMenuUrl = url;
             searchQuery = "";
+            selectedHeadingTab = "";
             menuStack.clear();
             menuStack.push(new MenuFrame(modTitle, items));
         }
@@ -969,10 +1022,68 @@ final class EpanchayatHub extends FrameLayout {
             renderEgramDashboardCards(lastDashboard);
         }
 
+        // Sliding horizontal Heading Tabs so every heading & sub-heading opens as a clean native tab/slide!
+        if (current.items.length() >= 2) {
+            List<TabItem> headingTabs = new ArrayList<>();
+            headingTabs.add(new TabItem("", "All (" + current.items.length() + ")"));
+            boolean selectedExists = selectedHeadingTab.isEmpty();
+            for (int i = 0; i < current.items.length(); i++) {
+                JSONObject item = current.items.optJSONObject(i);
+                if (item == null) continue;
+                String lblText = item.optString("label", "").trim();
+                if (lblText.isEmpty()) continue;
+                String tabKey = "idx:" + i;
+                if (tabKey.equals(selectedHeadingTab)) selectedExists = true;
+                String shortLbl = lblText.length() > 22 ? lblText.substring(0, 20) + "…" : lblText;
+                JSONArray ch = item.optJSONArray("children");
+                if (ch != null && ch.length() > 0) shortLbl = shortLbl + " (" + ch.length() + ")";
+                headingTabs.add(new TabItem(tabKey, shortLbl));
+            }
+            if (!selectedExists) selectedHeadingTab = "";
+            bodyContent.addView(buildSlidingTabStrip(headingTabs, selectedHeadingTab, key -> {
+                selectedHeadingTab = key;
+                searchQuery = "";
+                renderCurrentMenuFrame();
+            }), margins(0, 0, 0, dp(10)));
+        }
+
+        // Determine active items based on selected Heading Tab
+        JSONArray activeItems = current.items;
+        String activeTabTitle = "";
+        if (selectedHeadingTab.startsWith("idx:")) {
+            try {
+                int idx = Integer.parseInt(selectedHeadingTab.substring(4));
+                JSONObject picked = current.items.optJSONObject(idx);
+                if (picked != null) {
+                    activeTabTitle = picked.optString("label", "");
+                    JSONArray ch = picked.optJSONArray("children");
+                    if (ch != null && ch.length() > 0) {
+                        activeItems = ch;
+                    } else {
+                        JSONArray single = new JSONArray();
+                        single.put(picked);
+                        activeItems = single;
+                    }
+                }
+            } catch (NumberFormatException ignored) {
+                selectedHeadingTab = "";
+            }
+        }
+
+        if (!activeTabTitle.isEmpty()) {
+            TextView headingCard = text(activeTabTitle, 13, dark ? 0xffcfe0f9 : OFFICIAL_BLUE_DARK, true);
+            headingCard.setPadding(dp(12), dp(9), dp(12), dp(9));
+            headingCard.setBackground(rounded(dark ? 0xff1e2f48 : 0xffeef4fd, dark ? 0xff34507a : 0xffbfd4f2, 12));
+            LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-1, -2);
+            hp.bottomMargin = dp(8);
+            bodyContent.addView(headingCard, hp);
+        }
+
+        final JSONArray itemsForSearch = activeItems;
         // Live Search box (super useful for House Tax 60+, PRIS 64, GP Monitoring 50+, GP Monitoring New 13!)
-        int total = current.items.length();
-        if (total >= 6) {
-            EditText search = input("Search " + total + " menu items...", InputType.TYPE_CLASS_TEXT, false);
+        int total = itemsForSearch.length();
+        if (total >= 5) {
+            EditText search = input("Search " + total + " items...", InputType.TYPE_CLASS_TEXT, false);
             search.setText(searchQuery);
             search.setPadding(dp(13), dp(10), dp(13), dp(10));
             search.addTextChangedListener(new TextWatcher() {
@@ -980,7 +1091,7 @@ final class EpanchayatHub extends FrameLayout {
                 @Override public void onTextChanged(CharSequence s, int st, int b, int c) {}
                 @Override public void afterTextChanged(Editable s) {
                     searchQuery = s.toString();
-                    populateMenuGrid(current.items);
+                    populateMenuGrid(itemsForSearch);
                 }
             });
             LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, -2);
@@ -992,7 +1103,7 @@ final class EpanchayatHub extends FrameLayout {
         menuGridHost.setOrientation(LinearLayout.VERTICAL);
         bodyContent.addView(menuGridHost, new LinearLayout.LayoutParams(-1, -2));
 
-        populateMenuGrid(current.items);
+        populateMenuGrid(itemsForSearch);
         bodyScroll.scrollTo(0, 0);
     }
 
@@ -1138,6 +1249,7 @@ final class EpanchayatHub extends FrameLayout {
             tile.setOnClickListener(v -> {
                 if (childCount > 0) {
                     searchQuery = "";
+                    selectedHeadingTab = "";
                     menuStack.push(new MenuFrame(label, children));
                     renderCurrentMenuFrame();
                 } else if (isJalasiriLeaf && openJalasiriAction != null) {
@@ -1162,9 +1274,10 @@ final class EpanchayatHub extends FrameLayout {
     private void openLeafPage(String title, String url) {
         activeScreen = "connecting";
         lastNativePageSignature = "";
+        selectedLeafTab = "all";
         leafActionStrip.setVisibility(View.VISIBLE);
-        setHeader(title, currentModuleTitle, "Open Web");
         renderConnecting("Loading " + title + "...");
+        setHeader(title, currentModuleTitle.isEmpty() ? "ePanchayat Site" : currentModuleTitle, "Open Web");
         mainHandler.removeCallbacks(loadTimeout);
         mainHandler.postDelayed(loadTimeout, 25000);
         web.loadUrl(url);
@@ -1208,11 +1321,57 @@ final class EpanchayatHub extends FrameLayout {
                 + "|" + (alerts != null ? alerts.toString() : "");
         if ("native_page".equals(activeScreen) && sig.equals(lastNativePageSignature)) return;
         lastNativePageSignature = sig;
+        lastNativePage = s;
         activeScreen = "native_page";
+        renderNativePageView(s);
+    }
+
+    private void renderNativePageView(JSONObject s) {
+        String title = s.optString("title", "Portal Page");
+        String url = s.optString("url", "");
+        JSONArray fields = s.optJSONArray("fields");
+        JSONArray tables = s.optJSONArray("tables");
+        JSONArray links = s.optJSONArray("links");
+        JSONArray alerts = s.optJSONArray("alerts");
+        JSONArray buttons = s.optJSONArray("buttons");
+        JSONArray paragraphs = s.optJSONArray("paragraphs");
+
+        boolean hasLinks = links != null && links.length() > 0;
+        boolean hasFields = (fields != null && fields.length() > 0) || (buttons != null && buttons.length() > 0);
+        boolean hasTables = tables != null && tables.length() > 0;
+        boolean hasParagraphs = paragraphs != null && paragraphs.length() > 0;
 
         setHeader(title, currentModuleTitle.isEmpty() ? "ePanchayat Site" : currentModuleTitle, "Open Web");
         leafActionStrip.setVisibility(View.VISIBLE);
         bodyContent.removeAllViews();
+
+        // Sliding horizontal Section Tabs whenever a page has 2+ sections
+        int sectionCount = (hasLinks ? 1 : 0) + (hasFields ? 1 : 0) + (hasTables ? 1 : 0) + (hasParagraphs ? 1 : 0);
+        if (sectionCount >= 2) {
+            List<TabItem> leafTabs = new ArrayList<>();
+            leafTabs.add(new TabItem("all", "All Sections"));
+            if (hasLinks) leafTabs.add(new TabItem("links", "Links (" + links.length() + ")"));
+            if (hasFields) {
+                int fc = fields != null ? fields.length() : 0;
+                leafTabs.add(new TabItem("form", fc > 0 ? "Form (" + fc + ")" : "Actions"));
+            }
+            if (hasTables) leafTabs.add(new TabItem("table", "Tables (" + tables.length() + ")"));
+            if (hasParagraphs) leafTabs.add(new TabItem("summary", "Summary"));
+            boolean validTab = false;
+            for (TabItem t : leafTabs) if (t.key.equals(selectedLeafTab)) validTab = true;
+            if (!validTab) selectedLeafTab = "all";
+            bodyContent.addView(buildSlidingTabStrip(leafTabs, selectedLeafTab, key -> {
+                selectedLeafTab = key;
+                if (lastNativePage != null) renderNativePageView(lastNativePage);
+            }), margins(0, 0, 0, dp(10)));
+        } else {
+            selectedLeafTab = "all";
+        }
+
+        boolean showLinks = hasLinks && ("all".equals(selectedLeafTab) || "links".equals(selectedLeafTab));
+        boolean showFields = hasFields && ("all".equals(selectedLeafTab) || "form".equals(selectedLeafTab));
+        boolean showTables = hasTables && ("all".equals(selectedLeafTab) || "table".equals(selectedLeafTab));
+        boolean showParagraphs = hasParagraphs && ("all".equals(selectedLeafTab) || "summary".equals(selectedLeafTab));
 
         // Alerts / status messages
         if (alerts != null) {
@@ -1228,7 +1387,7 @@ final class EpanchayatHub extends FrameLayout {
         }
 
         // Dynamic sub-page links rendered as 2-column Native Tiles!
-        if (links != null && links.length() > 0) {
+        if (showLinks) {
             LinearLayout lHeadCard = card(bodyContent);
             lHeadCard.setPadding(dp(12), dp(10), dp(12), dp(10));
             lHeadCard.addView(h2("Sections & Links"));
@@ -1249,10 +1408,12 @@ final class EpanchayatHub extends FrameLayout {
                 }
                 TextView tile = text(lbl, 12, dark ? 0xffcfe0f9 : OFFICIAL_BLUE_DARK, true);
                 tile.setPadding(dp(10), dp(10), dp(10), dp(10));
+                tile.setMinHeight(dp(52));
+                tile.setGravity(Gravity.CENTER_VERTICAL);
                 tile.setBackground(rounded(dark ? 0xff1e2f48 : 0xffedf3fc, cardStroke(), 10));
                 tile.setMaxLines(2);
                 tile.setOnClickListener(v -> openLeafPage(lbl, lUrl));
-                LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, -1, 1);
+                LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, -2, 1);
                 if (i % 2 == 0) tp.rightMargin = dp(4);
                 else tp.leftMargin = dp(4);
                 row.addView(tile, tp);
@@ -1265,7 +1426,7 @@ final class EpanchayatHub extends FrameLayout {
         }
 
         // Dynamic Form Fields (select, input, textarea, checkbox, radio)
-        if (fields != null && fields.length() > 0) {
+        if (showFields && fields != null && fields.length() > 0) {
             LinearLayout formCard = card(bodyContent);
             formCard.addView(h2("Filters & Entry Fields"));
             for (int i = 0; i < fields.length(); i++) {
@@ -1276,7 +1437,7 @@ final class EpanchayatHub extends FrameLayout {
         }
 
         // Action Buttons (Search, Get Report, Submit, Save, etc.)
-        if (buttons != null && buttons.length() > 0) {
+        if (showFields && buttons != null && buttons.length() > 0) {
             LinearLayout btnCard = card(bodyContent);
             btnCard.setPadding(dp(12), dp(10), dp(12), dp(10));
             for (int i = 0; i < buttons.length(); i++) {
@@ -1302,7 +1463,7 @@ final class EpanchayatHub extends FrameLayout {
         }
 
         // Data Tables (crisp blue-header scrollable Android tables!)
-        if (tables != null && tables.length() > 0) {
+        if (showTables) {
             for (int t = 0; t < tables.length(); t++) {
                 JSONObject tbl = tables.optJSONObject(t);
                 if (tbl == null) continue;
@@ -1311,7 +1472,7 @@ final class EpanchayatHub extends FrameLayout {
         }
 
         // Plain summary paragraphs if no table/form/links
-        if (paragraphs != null && paragraphs.length() > 0) {
+        if (showParagraphs) {
             LinearLayout pCard = card(bodyContent);
             for (int i = 0; i < paragraphs.length(); i++) {
                 TextView pv = text(paragraphs.optString(i, ""), 13, primaryText(), false);
@@ -1524,6 +1685,41 @@ final class EpanchayatHub extends FrameLayout {
             web.loadUrl(START_URL);
         });
         card.addView(retry, new LinearLayout.LayoutParams(-1, dp(46)));
+    }
+
+    // ---- Sliding Tabs Helper ----
+    private interface TabListener { void onSelect(String key); }
+    private static final class TabItem {
+        final String key;
+        final String label;
+        TabItem(String key, String label) { this.key = key; this.label = label; }
+    }
+
+    private HorizontalScrollView buildSlidingTabStrip(List<TabItem> tabs, String activeKey, TabListener listener) {
+        HorizontalScrollView scroll = new HorizontalScrollView(getContext());
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(2), 0, dp(2));
+        for (int i = 0; i < tabs.size(); i++) {
+            TabItem tab = tabs.get(i);
+            boolean active = tab.key.equals(activeKey);
+            TextView pill = text(tab.label, 12,
+                    active ? Color.WHITE : (dark ? 0xffcfe0f9 : OFFICIAL_BLUE_DARK), true);
+            pill.setSingleLine(true);
+            pill.setPadding(dp(13), dp(7), dp(13), dp(7));
+            pill.setBackground(rounded(
+                    active ? OFFICIAL_BLUE : cardBg(),
+                    active ? OFFICIAL_BLUE : cardStroke(), 18));
+            pill.setElevation(active ? dp(2) : dp(0));
+            pill.setOnClickListener(v -> listener.onSelect(tab.key));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            if (i > 0) lp.leftMargin = dp(7);
+            row.addView(pill, lp);
+        }
+        scroll.addView(row);
+        return scroll;
     }
 
     // ---- UI Helpers ----

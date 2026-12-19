@@ -159,6 +159,7 @@ final class JalasiriPortal extends FrameLayout {
         this.dark = dark;
         this.backAction = backAction;
         this.navigationScript = readScript(context);
+        PortalSession.init(context);
 
         portal = createWebView();
         // Keep WebView full-size underneath native UI so DOM layout and canvas CAPTCHA rendering work reliably.
@@ -268,7 +269,7 @@ final class JalasiriPortal extends FrameLayout {
         logoutBtn.setVisibility(View.GONE);
         renderConnectingScreen("opening_login", "Logging out safely...");
         portal.loadUrl(PortalSession.LOGOUT_URL);
-        mainHandler.postDelayed(() -> PortalSession.clear(() -> mainHandler.post(() -> {
+        mainHandler.postDelayed(() -> PortalSession.clear(getContext(), () -> mainHandler.post(() -> {
             if (disposed) return;
             portal.loadUrl(PortalSession.START_URL);
             scheduleUnknownTimeout(25000);
@@ -501,35 +502,35 @@ final class JalasiriPortal extends FrameLayout {
                 case "hub_ready":
                     if (openHub != null && !handingOff && TlrRoute.official(activeWebView().getUrl())) {
                         handingOff = true;
-                        PortalSession.markPrimaryLoggedIn();
+                        PortalSession.markPrimaryLoggedIn(getContext(), "epanchayat");
                         openHub.run();
                     }
                     break;
                 case "dept_login":
-                    PortalSession.resetFlags();
+                    PortalSession.resetFlags(getContext());
                     logoutBtn.setVisibility(View.GONE);
                     onDeptLoginState(state);
                     break;
                 case "otp":
-                    PortalSession.resetFlags();
+                    PortalSession.resetFlags(getContext());
                     logoutBtn.setVisibility(View.GONE);
                     onOtpState(state);
                     break;
                 case "connecting":
                     String step = state.optString("step", "");
                     if ("opening_gpm".equals(step) || "opening_menu".equals(step) || "opening_progress".equals(step)) {
-                        PortalSession.markPrimaryLoggedIn();
+                        PortalSession.markPrimaryLoggedIn(getContext(), openHub == null ? "jalasiri" : "epanchayat");
                         logoutBtn.setVisibility(View.VISIBLE);
                     }
                     onConnectingState(state);
                     break;
                 case "gpm_login":
-                    PortalSession.markPrimaryLoggedIn();
+                    PortalSession.markPrimaryLoggedIn(getContext(), openHub == null ? "jalasiri" : "epanchayat");
                     logoutBtn.setVisibility(View.VISIBLE);
                     onGpmLoginState(state);
                     break;
                 case "progress_entry":
-                    PortalSession.markGpmLoggedIn();
+                    PortalSession.markGpmLoggedIn(getContext(), openHub == null ? "jalasiri" : "epanchayat");
                     logoutBtn.setVisibility(View.VISIBLE);
                     onProgressEntryState(state);
                     maybeShowWebsitePopup(state.optJSONObject("popup"));
