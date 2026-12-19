@@ -1047,7 +1047,7 @@ public class MainActivity extends Activity {
         addActionTile(panel, HOUSE_TAX_CALC_TITLE, R.drawable.report_home, this::openHouseTaxCalc);
     }
 
-    private static final String HOUSE_TAX_CALC_TITLE = "ఇంటి పన్ను లెక్కింపు";
+    private static final String HOUSE_TAX_CALC_TITLE = "ఇంటి పన్ను లెక్కింపు / Property Tax Value";
 
     private GradientDrawable taxCalcBox(boolean readOnly) {
         GradientDrawable bg = new GradientDrawable();
@@ -1569,7 +1569,7 @@ public class MainActivity extends Activity {
         card.setBackground(cardBg);
         card.setClipToOutline(true);
 
-        TextView header = label("ఇంటి పన్ను వివరాలు / House Tax Details (₹)", 16, Color.WHITE, true);
+        TextView header = label("ఇంటి పన్ను వివరాలు / Property Tax Value (₹)", 16, Color.WHITE, true);
         header.setBackgroundColor(0xff174887);
         header.setPadding(dp(14), dp(12), dp(14), dp(12));
         header.setGravity(Gravity.CENTER);
@@ -1614,7 +1614,7 @@ public class MainActivity extends Activity {
         return raw;
     }
 
-    private static final String GP_TAX_TITLE = "ఇంటి పన్ను ప్రామాణిక రేట్లు";
+    private static final String GP_TAX_TITLE = "ఇంటి పన్ను ప్రామాణిక రేట్లు / House Value Standards";
 
     private void loadGpTax(boolean refresh, OfficialReportPreload.Result listener) {
         String profile = tlrProfile();
@@ -1639,9 +1639,11 @@ public class MainActivity extends Activity {
     }
 
     private void openGpTax(boolean refresh) {
-        LinearLayout panel = openReportPage(GP_TAX_TITLE, () -> showMenu(MenuSection.EPANCHAYAT_REPORTS));
-        addMenuItem(panel, "రిఫ్రెష్", () -> openGpTax(true));
-        TextView status = label("GP రేట్లు తెస్తున్నాం…", 16, panchayatHeadingColor(), true);
+        LinearLayout panel = openReportPage(GP_TAX_TITLE, () -> showMenu(MenuSection.EPANCHAYAT_REPORTS), false, true);
+        panel.setPadding(dp(10), dp(6), dp(10), dp(10));
+        addMenuItem(panel, "రిఫ్రెష్ / Refresh", () -> openGpTax(true));
+        TextView status = label("GP రేట్లు తెస్తున్నాం… / Loading GP standards…", 15, panchayatHeadingColor(), true);
+        status.setPadding(dp(4), dp(6), dp(4), dp(6));
         panel.addView(status);
         View screen = currentScreenView;
         loadGpTax(refresh, (report, message) -> {
@@ -1649,23 +1651,32 @@ public class MainActivity extends Activity {
             if (report == null) { status.setText(message); return; }
             status.setText(reportPlace() + "\n" + report.optString("gp") + " · GP " + report.optString("id"));
             org.json.JSONArray rows = report.optJSONArray("rates");
+            List<String> headers = Arrays.asList(
+                    "క్ర.సం. / Sl.No",
+                    "వివరం / Standard Parameter",
+                    "విలువ / Rate"
+            );
+            List<List<String>> tableRows = new ArrayList<>();
+            int serial = 1;
             for (int i = 0; i < rows.length(); i++) {
                 JSONObject row = rows.optJSONObject(i);
-                LinearLayout card = new LinearLayout(this);
-                card.setOrientation(LinearLayout.VERTICAL);
-                card.setPadding(dp(12), dp(10), dp(12), dp(10));
-                new ReportMenuDesign(this, darkTheme).cardSurface(card);
+                if (row == null) continue;
                 for (String[] field : GpTaxStandards.FIELDS) {
-                    TextView line = label(field[1] + "   " + GpTaxStandards.display(row, field), 16, panchayatHeadingColor(), true);
-                    line.setPadding(0, dp(4), 0, dp(4));
-                    card.addView(line);
+                    tableRows.add(Arrays.asList(
+                            String.valueOf(serial++),
+                            field[1],
+                            GpTaxStandards.display(row, field)
+                    ));
                 }
-                panel.addView(card);
             }
+            android.webkit.WebView tableView = createTlrReader();
+            panel.addView(tableView, new LinearLayout.LayoutParams(-1, 0, 1));
+            String html = TlrTableHtml.renderBlue(headers, tableRows);
+            tableView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
         });
     }
 
-    private static final String LAND_TITLE = "భూమి యూనిట్ రేట్లు";
+    private static final String LAND_TITLE = "భూమి యూనిట్ రేట్లు / Land Value Rates";
     private String landScope = "";
     private long landStarted;
     private java.util.concurrent.CompletableFuture<LandUnitRates> landSource;
@@ -1718,15 +1729,20 @@ public class MainActivity extends Activity {
     }
 
     private void openLandRates(boolean refresh) {
-        LinearLayout panel = openReportPage(LAND_TITLE, () -> showMenu(MenuSection.EPANCHAYAT_REPORTS));
+        LinearLayout panel = openReportPage(LAND_TITLE, () -> showMenu(MenuSection.EPANCHAYAT_REPORTS), false, true);
+        panel.setPadding(dp(10), dp(6), dp(10), dp(10));
         String scope = tlrProfile();
         String gp = prefs.getString(PROFILE_VILLAGE, "").trim();
         if (!layoutStateMatches() || gp.isEmpty()) {
             panel.addView(label("తెలంగాణ జిల్లా, మండలం, GP వివరాలను ప్రొఫైల్‌లో నమోదు చేయండి.", 16, panchayatHeadingColor(), true));
             return;
         }
-        addMenuItem(panel, "రిఫ్రెష్", () -> openLandRates(true));
-        TextView status = label("రిజిస్ట్రేషన్ శాఖ నుంచి రేట్లు తెస్తున్నాం…", 15, panchayatHeadingColor(), true);
+        addMenuItem(panel, "రిఫ్రెష్ / Refresh", () -> openLandRates(true));
+        LinearLayout actionSlot = new LinearLayout(this);
+        actionSlot.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(actionSlot);
+        TextView status = label("రిజిస్ట్రేషన్ శాఖ నుంచి రేట్లు తెస్తున్నాం… / Loading land rates…", 15, panchayatHeadingColor(), true);
+        status.setPadding(dp(4), dp(6), dp(4), dp(6));
         panel.addView(status);
         View screen = currentScreenView;
         prepareLandRates(refresh);
@@ -1737,14 +1753,15 @@ public class MainActivity extends Activity {
             Runnable choose = () -> {
                 String[] ids = source.villages.keySet().toArray(new String[0]);
                 String[] names = source.villages.values().toArray(new String[0]);
-                new AlertDialog.Builder(this).setTitle(gp + " GPకి సరైన రిజిస్ట్రేషన్ గ్రామం")
+                new AlertDialog.Builder(this).setTitle(gp + " GPకి సరైన రిజిస్ట్రేషన్ గ్రామం / Select Village")
                         .setItems(names, (dialog, i) -> {
                             prefs.edit().putString("land_village:" + scope, ids[i])
                                     .putString("land_name:" + scope, names[i]).apply();
                             openLandRates(false);
-                        }).setNegativeButton("రద్దు", null).show();
+                        }).setNegativeButton("రద్దు / Cancel", null).show();
             };
-            addMenuItem(panel, "రిజిస్ట్రేషన్ గ్రామం ఎంచుకోండి", choose);
+            actionSlot.removeAllViews();
+            addMenuItem(actionSlot, "రిజిస్ట్రేషన్ గ్రామం ఎంచుకోండి / Choose Village", choose);
             if (id == null) {
                 status.setText("GP పేరు ఖచ్చితంగా సరిపోలలేదు. ఈ మండలంలో సరైన గ్రామాన్ని ఎంచుకోండి.");
                 choose.run();
@@ -1755,17 +1772,24 @@ public class MainActivity extends Activity {
                 if (failure != null) { landError(status, failure); return; }
                 if (landFetched == 0) landFetched = System.currentTimeMillis();
                 status.setText(source.district + " · " + source.mandal + " · " + source.villages.get(id)
-                        + "\nరిజిస్ట్రేషన్ శాఖ · వ్యవసాయేతర భూమి · ₹/చదరపు గజం\nచివరిసారి పొందిన సమయం: "
+                        + "\nరిజిస్ట్రేషన్ శాఖ · వ్యవసాయేతర భూమి / Non-Agri Land · ₹/Sq.Yd"
+                        + "\nచివరిసారి పొందిన సమయం / Updated: "
                         + java.text.DateFormat.getDateTimeInstance().format(new Date(landFetched)));
+                List<String> headers = Arrays.asList(
+                        "క్ర.సం. / Sl.No",
+                        "వార్డు–బ్లాక్ / Ward-Block",
+                        "లొకాలిటీ / Locality",
+                        "భూమి విలువ / Land Value (₹/Sq.Yd)",
+                        "అమలు తేదీ / Effective Date"
+                );
+                List<List<String>> tableRows = new ArrayList<>();
                 for (String[] row : rows) {
-                    TextView card = label(row[0] + " " + row[2] + "\nవార్డు–బ్లాక్: " + row[1]
-                            + "\n₹" + row[3] + " / చదరపు గజం\nఅమలు తేదీ: " + row[4], 16, panchayatHeadingColor(), true);
-                    card.setPadding(dp(12), dp(10), dp(12), dp(10));
-                    new ReportMenuDesign(this, darkTheme).cardSurface(card);
-                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-                    params.topMargin = dp(7);
-                    panel.addView(card, params);
+                    tableRows.add(Arrays.asList(row[0], row[1], row[2], "₹" + row[3], row[4]));
                 }
+                android.webkit.WebView tableView = createTlrReader();
+                panel.addView(tableView, new LinearLayout.LayoutParams(-1, 0, 1));
+                String html = TlrTableHtml.renderBlue(headers, tableRows);
+                tableView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
             }));
         }));
     }

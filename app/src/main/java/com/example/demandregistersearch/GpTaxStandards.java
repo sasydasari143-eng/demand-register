@@ -16,15 +16,15 @@ final class GpTaxStandards {
     private static final String ORIGIN = "https://epanchayat.telangana.gov.in";
     private static final String FORM = ORIGIN + "/propertytaxes";
     static final String[][] FIELDS = {
-        {"gen_tax_r", "మూలధన విలువపై ఇంటి పన్ను", "%"},
-        {"lc", "ఇంటి పన్నుపై గ్రంథాలయ సెస్", "%"},
-        {"drain_tax_r", "ఇంటి పన్నుపై డ్రైనేజీ పన్ను", "%"},
-        {"edu_tax_r", "ఇంటి పన్నుపై నీటి పన్ను", "%"},
-        {"light_tax_r", "ఇంటి పన్నుపై లైటింగ్ పన్ను", "%"},
-        {"ttp_fee", "యాజమాన్య మార్పిడి ఫీజు", "₹"},
-        {"sew_tax_r", "పెంపు శాతం", "%"},
-        {"cur_period_from", "ఆర్థిక కాలం ప్రారంభం", ""},
-        {"cur_period_to", "ఆర్థిక కాలం ముగింపు", ""}
+        {"gen_tax_r", "మూలధన విలువపై ఇంటి పన్ను / House Tax on Capital Value", "%"},
+        {"lc", "ఇంటి పన్నుపై గ్రంథాలయ సెస్ / Library Cess on House Tax", "%"},
+        {"drain_tax_r", "ఇంటి పన్నుపై డ్రైనేజీ పన్ను / Drainage Tax on House Tax", "%"},
+        {"edu_tax_r", "ఇంటి పన్నుపై నీటి పన్ను / Water Tax on House Tax", "%"},
+        {"light_tax_r", "ఇంటి పన్నుపై లైటింగ్ పన్ను / Lighting Tax on House Tax", "%"},
+        {"ttp_fee", "యాజమాన్య మార్పిడి ఫీజు / Ownership Transfer Fee", "₹"},
+        {"sew_tax_r", "పెంపు శాతం / Enhancement Percentage", "%"},
+        {"cur_period_from", "ఆర్థిక కాలం ప్రారంభం / Period From", ""},
+        {"cur_period_to", "ఆర్థిక కాలం ముగింపు / Period To", ""}
     };
 
     private final Connection session = Jsoup.newSession().timeout(20000);
