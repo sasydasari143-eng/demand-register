@@ -73,6 +73,7 @@ final class JalasiriPortal extends FrameLayout {
     private final TextView stepPill;
     private final TextView headerTitle;
     private final TextView modeToggle;
+    private final TextView logoutBtn;
     private final LinearLayout stepDotsRow;
     private final FrameLayout bodyHost;
     private final ScrollView bodyScroll;
@@ -84,6 +85,7 @@ final class JalasiriPortal extends FrameLayout {
     private String lastCaptchaDataUrl = "";
     private String lastProgressSignature = "";
     private String lastStatusShown = "";
+    private String lastPopupShown = "";
     private boolean suppressWorkTypeChange;
     private boolean awaitingProgressPostback;
     private boolean awaitingSubmitResult;
@@ -205,6 +207,16 @@ final class JalasiriPortal extends FrameLayout {
         modeToggle.setBackground(rounded(dark ? 0xff22334d : 0xffe4eefc, dark ? 0xff3b5b8a : 0xffbfd4f2, 12));
         modeToggle.setOnClickListener(v -> toggleWebFallback(!webFallbackVisible));
         topStrip.addView(modeToggle, new LinearLayout.LayoutParams(-2, -2));
+
+        logoutBtn = text("Logout", 12, ERROR_RED, true);
+        logoutBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+        logoutBtn.setBackground(rounded(dark ? 0xff421c19 : 0xfffdecea, dark ? 0xff7b2f28 : 0xfff5c2bd, 12));
+        logoutBtn.setVisibility(View.GONE);
+        logoutBtn.setOnClickListener(v -> confirmLogout());
+        LinearLayout.LayoutParams lbp = new LinearLayout.LayoutParams(-2, -2);
+        lbp.leftMargin = dp(8);
+        topStrip.addView(logoutBtn, lbp);
+
         nativeRoot.addView(topStrip, new LinearLayout.LayoutParams(-1, -2));
 
         bodyHost = new FrameLayout(context);
@@ -219,9 +231,44 @@ final class JalasiriPortal extends FrameLayout {
 
         addView(nativeRoot, new LayoutParams(-1, -1));
 
-        renderConnectingScreen("opening_login", "Connecting to Telangana ePanchayat...");
+        String initialUrl = PortalSession.initialJalasiriUrl();
+        renderConnectingScreen(
+                PortalSession.isGpmLoggedIn() ? "opening_progress"
+                        : (PortalSession.isPrimaryLoggedIn() ? "opening_gpm" : "opening_login"),
+                PortalSession.isPrimaryLoggedIn() ? "Resuming your ePanchayat session..." : "Connecting to Telangana ePanchayat...");
         scheduleUnknownTimeout(25000);
-        portal.loadUrl(START_URL);
+        portal.loadUrl(initialUrl);
+    }
+
+    private void confirmLogout() {
+        new AlertDialog.Builder(getContext())
+                .setTitle("Logout")
+                .setMessage("Log out from the official ePanchayat session? This also logs out ePanchayat Site.")
+                .setPositiveButton("Logout", (d, w) -> performLogout())
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void performLogout() {
+        if (webVisibleSafe()) toggleWebFallback(false);
+        activeScreen = "";
+        lastProgressSignature = "";
+        lastStatusShown = "";
+        lastPopupShown = "";
+        awaitingSubmitResult = false;
+        pendingAlertMessage = "";
+        logoutBtn.setVisibility(View.GONE);
+        renderConnectingScreen("opening_login", "Logging out safely...");
+        portal.loadUrl(PortalSession.LOGOUT_URL);
+        mainHandler.postDelayed(() -> PortalSession.clear(() -> mainHandler.post(() -> {
+            if (disposed) return;
+            portal.loadUrl(PortalSession.START_URL);
+            scheduleUnknownTimeout(25000);
+        })), 700);
+    }
+
+    private boolean webVisibleSafe() {
+        return webFallbackVisible;
     }
 
     private void handleBack() {
@@ -282,6 +329,7 @@ final class JalasiriPortal extends FrameLayout {
 
     private WebView createWebView() {
         WebView web = new WebView(getContext());
+        PortalSession.configureCookies(web);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setAllowFileAccess(false);
@@ -343,13 +391,24 @@ final class JalasiriPortal extends FrameLayout {
                     if (disposed) return;
                     pendingAlertMessage = msg;
                     showAlertMessageInCurrentScreen(msg);
-                    if (!msg.isEmpty() && ("progress_entry".equals(activeScreen) || webFallbackVisible)) {
+                    if (!msg.isEmpty() && !msg.equals(lastPopupShown)) {
+                        lastPopupShown = msg;
                         new AlertDialog.Builder(getContext())
                                 .setTitle("Official Portal Message")
                                 .setMessage(msg)
-                                .setPositiveButton("OK", null)
+                                .setPositiveButton("OK", (d, w) -> {
+                                    lastPopupShown = "";
+                                    requestBridgeEmit();
+                                })
+                                .setOnCancelListener(d -> {
+                                    lastPopupShown = "";
+                                    requestBridgeEmit();
+                                })
                                 .show();
                     }
+                    // Re-check DOM shortly after alert dismisses (e.g. OTP field or updated status appears right after alert).
+                    mainHandler.postDelayed(JalasiriPortal.this::requestBridgeEmit, 300);
+                    mainHandler.postDelayed(JalasiriPortal.this::requestBridgeEmit, 850);
                 });
                 return true;
             }
@@ -432,24 +491,57 @@ final class JalasiriPortal extends FrameLayout {
             }
             switch (screen) {
                 case "dept_login":
+                    logoutBtn.setVisibility(View.GONE);
                     onDeptLoginState(state);
                     break;
                 case "otp":
+                    logoutBtn.setVisibility(View.GONE);
                     onOtpState(state);
                     break;
                 case "connecting":
+                    String step = state.optString("step", "");
+                    if ("opening_gpm".equals(step) || "opening_menu".equals(step) || "opening_progress".equals(step)) {
+                        PortalSession.markPrimaryLoggedIn();
+                        logoutBtn.setVisibility(View.VISIBLE);
+                    }
                     onConnectingState(state);
                     break;
                 case "gpm_login":
+                    PortalSession.markPrimaryLoggedIn();
+                    logoutBtn.setVisibility(View.VISIBLE);
                     onGpmLoginState(state);
                     break;
                 case "progress_entry":
+                    PortalSession.markGpmLoggedIn();
+                    logoutBtn.setVisibility(View.VISIBLE);
                     onProgressEntryState(state);
+                    maybeShowWebsitePopup(state.optJSONObject("popup"));
                     break;
                 default:
                     break;
             }
         } catch (Exception ignored) {}
+    }
+
+    private void maybeShowWebsitePopup(JSONObject pop) {
+        if (pop == null) return;
+        String title = pop.optString("title", "Official Portal Message");
+        String msg = pop.optString("message", "").trim();
+        if (msg.isEmpty() || msg.equals(lastPopupShown)) return;
+        lastPopupShown = msg;
+        awaitingSubmitResult = false;
+        new AlertDialog.Builder(getContext())
+                .setTitle(title)
+                .setMessage(msg)
+                .setPositiveButton("OK", (d, w) -> {
+                    lastPopupShown = "";
+                    activeWebView().evaluateJavascript("window.jalasiriActions && window.jalasiriActions.dismissPopup()", null);
+                })
+                .setOnCancelListener(d -> {
+                    lastPopupShown = "";
+                    activeWebView().evaluateJavascript("window.jalasiriActions && window.jalasiriActions.dismissPopup()", null);
+                })
+                .show();
     }
 
     private void updateStepChrome(int stepNumber, String titleText) {
@@ -940,17 +1032,18 @@ final class JalasiriPortal extends FrameLayout {
                 || awaitingProgressPostback;
 
         if (needsFullRender) {
+            boolean wasAwaitingSubmit = awaitingSubmitResult;
             awaitingProgressPostback = false;
             awaitingSubmitResult = false;
             activeScreen = "progress_entry";
             lastProgressSignature = signature;
-            renderProgressEntryScreen(state);
+            renderProgressEntryScreen(state, wasAwaitingSubmit);
         } else {
             updateProgressLiveValues(state);
         }
     }
 
-    private void renderProgressEntryScreen(JSONObject state) {
+    private void renderProgressEntryScreen(JSONObject state, boolean wasAwaitingSubmit) {
         updateStepChrome(3, "Jalasiri Progress Entry");
         bodyContent.removeAllViews();
         editableFieldInputs.clear();
@@ -981,6 +1074,15 @@ final class JalasiriPortal extends FrameLayout {
             boolean ok = status.toLowerCase().contains("success") || status.toLowerCase().contains("saved")
                     || status.toLowerCase().contains("submitted");
             showBanner(progressStatusBanner, status, !ok);
+            if (wasAwaitingSubmit && !status.equals(lastPopupShown)) {
+                lastPopupShown = status;
+                new AlertDialog.Builder(getContext())
+                        .setTitle(ok ? "Submitted Successfully" : "Portal Response")
+                        .setMessage(status)
+                        .setPositiveButton("OK", (d, w) -> lastPopupShown = "")
+                        .setOnCancelListener(d -> lastPopupShown = "")
+                        .show();
+            }
         }
 
         // Work Type selector card
@@ -1496,6 +1598,15 @@ final class JalasiriPortal extends FrameLayout {
             boolean ok = status.toLowerCase().contains("success") || status.toLowerCase().contains("saved")
                     || status.toLowerCase().contains("submitted");
             showBanner(progressStatusBanner, status, !ok);
+            if (awaitingSubmitResult && !status.equals(lastPopupShown)) {
+                lastPopupShown = status;
+                new AlertDialog.Builder(getContext())
+                        .setTitle(ok ? "Submitted Successfully" : "Portal Response")
+                        .setMessage(status)
+                        .setPositiveButton("OK", (d, w) -> lastPopupShown = "")
+                        .setOnCancelListener(d -> lastPopupShown = "")
+                        .show();
+            }
             awaitingSubmitResult = false;
         }
     }
@@ -1535,6 +1646,8 @@ final class JalasiriPortal extends FrameLayout {
                 payload.put(entry.getKey(), entry.getValue());
             }
             pendingAlertMessage = "";
+            lastPopupShown = "";
+            lastStatusShown = "";
             awaitingSubmitResult = true;
             setBusyButton(progressSubmitBtn, false, "Submitting...");
             String js = "window.jalasiriActions && window.jalasiriActions.submitProgress("

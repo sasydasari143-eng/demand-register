@@ -406,26 +406,63 @@
         };
     }
 
+    function detectVisiblePopup() {
+        const selectors = [
+            '.swal2-popup', '.sweet-alert', '.modal.show .modal-content',
+            '.modal[style*="display: block"] .modal-content',
+            '.modal[style*="display:block"] .modal-content',
+            '[role="dialog"]', 'dialog[open]', '.toast.show'
+        ];
+        for (const sel of selectors) {
+            for (const el of document.querySelectorAll(sel)) {
+                if (!visible(el)) continue;
+                // Ignore the login modal itself (#myModal)
+                if (el.id === 'myModal' || el.closest('#myModal')) continue;
+                if (el.querySelector('#npwd, #userId, #otp, #cp')) continue;
+                const titleEl = el.querySelector('.modal-title, .swal2-title, h1, h2, h3, h4, h5, strong');
+                const bodyEl = el.querySelector('.modal-body, .swal2-html-container, .toast-body, p');
+                const title = titleEl ? cleanText(titleEl.textContent) : 'Portal Message';
+                const message = bodyEl ? cleanText(bodyEl.textContent) : cleanText(el.textContent);
+                if (!message || message.length > 500) continue;
+                return {
+                    title: title || 'Portal Message',
+                    message,
+                    hasOk: !!el.querySelector('button, input[type=button], input[type=submit], .btn-close, [data-bs-dismiss]')
+                };
+            }
+        }
+        return null;
+    }
+
     function detectOtpScreen() {
         const inputs = [...document.querySelectorAll('input')].filter(visible)
-            .filter(node => node.type !== 'hidden' && node.type !== 'submit' && node.type !== 'button');
-        const otpInputs = inputs.filter(node =>
-            node.autocomplete === 'one-time-code'
-            || /otp/i.test([node.name, node.id, node.placeholder, node.getAttribute('aria-label')].join(' '))
-        );
+            .filter(node => node.type !== 'hidden' && node.type !== 'submit' && node.type !== 'button' && node.type !== 'password');
+        // Exclude username (#userId) and captcha (#cp) inputs explicitly because Telangana ePanchayat keeps them visible when OTP appears!
+        const candidateInputs = inputs.filter(node => node.id !== 'userId' && node.id !== 'cp');
+        const directOtp = document.getElementById('otp');
+        let otpInputs = [];
+        if (directOtp && visible(directOtp)) {
+            otpInputs = [directOtp];
+        } else {
+            otpInputs = candidateInputs.filter(node =>
+                node.autocomplete === 'one-time-code'
+                || /\botp\b|otp/i.test([node.name, node.id, node.placeholder, node.getAttribute('aria-label')].join(' '))
+            );
+        }
         if (otpInputs.length === 0) {
-            const form = document.querySelector('#myModal form, form');
-            if (!form || !visible(form)) return null;
-            const formText = normalize(form.textContent);
-            const hasPassword = inputs.some(n => n.type === 'password');
-            if (hasPassword || !/\botp\b/.test(formText)) return null;
-            if (inputs.length === 0) return null;
-            otpInputs.push(inputs[0]);
+            // Also detect if #submit1 was hidden by the server's OTP script and a new input exists
+            const submit1 = document.getElementById('submit1');
+            if (submit1 && !visible(submit1) && candidateInputs.length > 0) {
+                otpInputs = [candidateInputs[0]];
+            } else {
+                return null;
+            }
         }
 
         const primary = otpInputs[0];
         const container = primary.closest('#myModal, [role=dialog], dialog, .modal-content, form') || document.body;
-        const containerText = cleanText(container.textContent);
+        const pvals = document.getElementById('pvals');
+        const pvalsText = pvals && visible(pvals) ? cleanText(pvals.textContent) : '';
         const controls = findVisibleControls().filter(c => container.contains(c) || c.closest('form') === primary.closest('form'));
         const resendBtn = controls.find(c => /resend/i.test(labels(c).join(' ')));
         let maxLen = 6;
@@ -434,10 +471,13 @@
         } else if (otpInputs.length > 1) {
             maxLen = otpInputs.length;
         }
+        const err = pvalsText && /invalid|expired|wrong|fail|error|valid for/i.test(pvalsText)
+            ? pvalsText
+            : findErrorText(container);
         return {
             screen: 'otp',
-            message: containerText.length > 260 ? 'Enter the OTP sent to your registered mobile number.' : containerText,
-            error: findErrorText(container),
+            message: pvalsText && !err ? pvalsText : 'Enter the OTP sent to your registered mobile number.',
+            error: err,
             maxLength: maxLen,
             resendAvailable: !!resendBtn,
             url: location.href
@@ -462,6 +502,23 @@
         if (img) watchCaptchaImage(img);
         const modal = document.getElementById('myModal') || pwd.closest('form') || document.body;
         const unexpected = countUnexpectedLoginControls(modal, new Set([user, pwd, cp]));
+        // Also mirror #pvals error text on login screen
+        if (modal) {
+            const pvals = document.getElementById('pvals');
+            if (pvals && visible(pvals)) {
+                const pv = cleanText(pvals.textContent);
+                if (pv) {
+                    return {
+                        screen: 'dept_login',
+                        username: user.value || '',
+                        captchaDataUrl: getCaptchaDataUrl(img),
+                        error: pv,
+                        hasExtraControls: unexpected > 0,
+                        url: location.href
+                    };
+                }
+            }
+        }
         return {
             screen: 'dept_login',
             username: user.value || '',
@@ -523,7 +580,15 @@
     function advance() {
         const progress = detectProgressEntry();
         if (progress) {
+            progress.popup = detectVisiblePopup();
             emit(progress);
+            return;
+        }
+
+        // CRITICAL: Check OTP BEFORE dept_login because Telangana ePanchayat keeps #userId/#npwd/#cp visible alongside #otp!
+        const otp = detectOtpScreen();
+        if (otp) {
+            emit(otp);
             return;
         }
 
@@ -536,12 +601,6 @@
         const gpmLogin = detectGpmLogin();
         if (gpmLogin) {
             emit(gpmLogin);
-            return;
-        }
-
-        const otp = detectOtpScreen();
-        if (otp) {
-            emit(otp);
             return;
         }
 
@@ -665,13 +724,20 @@
 
         submitOtp(otp) {
             const code = String(otp || '').trim();
-            const inputs = [...document.querySelectorAll('input')].filter(visible)
-                .filter(n => n.type !== 'hidden' && n.type !== 'submit' && n.type !== 'button' && n.type !== 'password');
-            const otpInputs = inputs.filter(n =>
-                n.autocomplete === 'one-time-code'
-                || /otp/i.test([n.name, n.id, n.placeholder, n.getAttribute('aria-label')].join(' '))
-            );
-            const targets = otpInputs.length > 0 ? otpInputs : inputs;
+            const directOtp = document.getElementById('otp');
+            let targets = [];
+            if (directOtp && visible(directOtp)) {
+                targets = [directOtp];
+            } else {
+                const inputs = [...document.querySelectorAll('input')].filter(visible)
+                    .filter(n => n.type !== 'hidden' && n.type !== 'submit' && n.type !== 'button'
+                        && n.type !== 'password' && n.id !== 'userId' && n.id !== 'cp');
+                const otpInputs = inputs.filter(n =>
+                    n.autocomplete === 'one-time-code'
+                    || /otp/i.test([n.name, n.id, n.placeholder, n.getAttribute('aria-label')].join(' '))
+                );
+                targets = otpInputs.length > 0 ? otpInputs : inputs;
+            }
             if (targets.length === 0) return false;
             if (targets.length > 1 && targets.length === code.length) {
                 targets.forEach((el, idx) => {
@@ -683,13 +749,33 @@
                 dispatchInputEvents(targets[0]);
             }
             const container = targets[0].closest('#myModal, [role=dialog], dialog, .modal-content, form') || document.body;
-            const controls = findVisibleControls().filter(c => container.contains(c));
+            const controls = findVisibleControls().filter(c => container.contains(c) && c.id !== 'submit1');
             const submit = controls.find(c => /verify|submit|login|continue|validate/i.test(labels(c).join(' ')))
-                || container.querySelector('input[type=submit], button[type=submit]');
+                || [...container.querySelectorAll('input[type=submit], button[type=submit]')]
+                    .find(b => visible(b) && b.id !== 'submit1');
             if (submit) {
                 submit.click();
                 scheduleEmit(700);
                 return true;
+            }
+            const form = targets[0].closest('form');
+            if (form) {
+                form.submit();
+                scheduleEmit(700);
+                return true;
+            }
+            return false;
+        },
+
+        dismissPopup() {
+            const selectors = [
+                '.swal2-confirm', '.sweet-alert button.confirm',
+                '.modal.show button[data-bs-dismiss]', '.modal.show .btn-primary',
+                '.modal.show .btn-close', '.modal[style*="display: block"] button'
+            ];
+            for (const sel of selectors) {
+                const btn = [...document.querySelectorAll(sel)].find(visible);
+                if (btn) { btn.click(); scheduleEmit(150); return true; }
             }
             return false;
         },

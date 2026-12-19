@@ -114,42 +114,56 @@
         if (!pwd || !user || !cp || !visible(pwd)) return null;
         if (img) watchCaptchaImage(img);
         const modal = document.getElementById('myModal') || pwd.closest('form') || document.body;
+        const pvals = document.getElementById('pvals');
+        const pv = pvals && visible(pvals) ? cleanText(pvals.textContent) : '';
         return {
             screen: 'dept_login',
             username: user.value || '',
             captchaDataUrl: getCaptchaDataUrl(img),
-            error: findErrorText(modal),
+            error: pv || findErrorText(modal),
             url: location.href
         };
     }
 
-    // ---- 2. OTP Verification ----
+    // ---- 2. OTP Verification (Checked BEFORE dept_login because #userId/#npwd/#cp stay visible!) ----
     function detectOtp() {
         const inputs = [...document.querySelectorAll('input')].filter(visible)
-            .filter(n => n.type !== 'hidden' && n.type !== 'submit' && n.type !== 'button');
-        const otpInputs = inputs.filter(n =>
-            n.autocomplete === 'one-time-code'
-            || /otp/i.test([n.name, n.id, n.placeholder, n.getAttribute('aria-label')].join(' '))
-        );
+            .filter(n => n.type !== 'hidden' && n.type !== 'submit' && n.type !== 'button' && n.type !== 'password');
+        const candidateInputs = inputs.filter(n => n.id !== 'userId' && n.id !== 'cp');
+        const directOtp = document.getElementById('otp');
+        let otpInputs = [];
+        if (directOtp && visible(directOtp)) {
+            otpInputs = [directOtp];
+        } else {
+            otpInputs = candidateInputs.filter(n =>
+                n.autocomplete === 'one-time-code'
+                || /\botp\b|otp/i.test([n.name, n.id, n.placeholder, n.getAttribute('aria-label')].join(' '))
+            );
+        }
         if (otpInputs.length === 0) {
-            const form = document.querySelector('#myModal form, form');
-            if (!form || !visible(form)) return null;
-            const hasPwd = inputs.some(n => n.type === 'password');
-            if (hasPwd || !/\botp\b/.test(normalize(form.textContent)) || inputs.length === 0) return null;
-            otpInputs.push(inputs[0]);
+            const submit1 = document.getElementById('submit1');
+            if (submit1 && !visible(submit1) && candidateInputs.length > 0) {
+                otpInputs = [candidateInputs[0]];
+            } else {
+                return null;
+            }
         }
         const primary = otpInputs[0];
         const container = primary.closest('#myModal, [role=dialog], dialog, .modal-content, form') || document.body;
+        const pvals = document.getElementById('pvals');
+        const pvalsText = pvals && visible(pvals) ? cleanText(pvals.textContent) : '';
         const controls = findVisibleControls(container);
         const resendBtn = controls.find(c => /resend/i.test(labelsOf(c).join(' ')));
         let maxLength = 6;
         if (otpInputs.length === 1 && primary.maxLength > 0 && primary.maxLength <= 10) maxLength = primary.maxLength;
         else if (otpInputs.length > 1) maxLength = otpInputs.length;
-        const msg = cleanText(container.textContent);
+        const err = pvalsText && /invalid|expired|wrong|fail|error|valid for/i.test(pvalsText)
+            ? pvalsText
+            : findErrorText(container);
         return {
             screen: 'otp',
-            message: msg.length > 260 ? 'Enter the OTP sent to your registered mobile number.' : msg,
-            error: findErrorText(container),
+            message: pvalsText && !err ? pvalsText : 'Enter the OTP sent to your registered mobile number.',
+            error: err,
             maxLength,
             resendAvailable: !!resendBtn,
             url: location.href
@@ -498,11 +512,12 @@
     }
 
     function advance() {
-        const dept = detectDeptLogin();
-        if (dept) { emit(dept); return; }
-
+        // CRITICAL: Check OTP BEFORE dept_login so OTP screen always appears when #otp reveals!
         const otp = detectOtp();
         if (otp) { emit(otp); return; }
+
+        const dept = detectDeptLogin();
+        if (dept) { emit(dept); return; }
 
         const sec = detectSecondaryLogin();
         if (sec) { emit(sec); return; }
@@ -562,13 +577,20 @@
 
         submitOtp(otp) {
             const code = String(otp || '').trim();
-            const inputs = [...document.querySelectorAll('input')].filter(visible)
-                .filter(n => n.type !== 'hidden' && n.type !== 'submit' && n.type !== 'button' && n.type !== 'password');
-            const otpInputs = inputs.filter(n =>
-                n.autocomplete === 'one-time-code'
-                || /otp/i.test([n.name, n.id, n.placeholder, n.getAttribute('aria-label')].join(' '))
-            );
-            const targets = otpInputs.length > 0 ? otpInputs : inputs;
+            const directOtp = document.getElementById('otp');
+            let targets = [];
+            if (directOtp && visible(directOtp)) {
+                targets = [directOtp];
+            } else {
+                const inputs = [...document.querySelectorAll('input')].filter(visible)
+                    .filter(n => n.type !== 'hidden' && n.type !== 'submit' && n.type !== 'button'
+                        && n.type !== 'password' && n.id !== 'userId' && n.id !== 'cp');
+                const otpInputs = inputs.filter(n =>
+                    n.autocomplete === 'one-time-code'
+                    || /otp/i.test([n.name, n.id, n.placeholder, n.getAttribute('aria-label')].join(' '))
+                );
+                targets = otpInputs.length > 0 ? otpInputs : inputs;
+            }
             if (targets.length === 0) return false;
             if (targets.length > 1 && targets.length === code.length) {
                 targets.forEach((el, i) => { el.value = code.charAt(i); dispatchInputEvents(el); });
@@ -576,10 +598,16 @@
                 targets[0].value = code; dispatchInputEvents(targets[0]);
             }
             const container = targets[0].closest('#myModal, [role=dialog], dialog, .modal-content, form') || document.body;
-            const submit = findVisibleControls(container).find(c => /verify|submit|login|continue|validate/i.test(labelsOf(c).join(' ')))
-                || container.querySelector('input[type=submit], button[type=submit]');
+            const submit = findVisibleControls(container).find(c => c.id !== 'submit1' && /verify|submit|login|continue|validate/i.test(labelsOf(c).join(' ')))
+                || [...container.querySelectorAll('input[type=submit], button[type=submit]')].find(b => visible(b) && b.id !== 'submit1');
             if (submit) {
                 submit.click();
+                scheduleEmit(750);
+                return true;
+            }
+            const form = targets[0].closest('form');
+            if (form) {
+                form.submit();
                 scheduleEmit(750);
                 return true;
             }

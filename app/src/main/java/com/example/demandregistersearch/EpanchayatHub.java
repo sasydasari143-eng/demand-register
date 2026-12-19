@@ -199,9 +199,11 @@ final class EpanchayatHub extends FrameLayout {
 
         addView(nativeRoot, new LayoutParams(-1, -1));
 
-        renderConnecting("Connecting to Telangana ePanchayat...");
+        renderConnecting(PortalSession.isPrimaryLoggedIn()
+                ? "Resuming your ePanchayat session..."
+                : "Connecting to Telangana ePanchayat...");
         mainHandler.postDelayed(loadTimeout, 25000);
-        web.loadUrl(START_URL);
+        web.loadUrl(PortalSession.initialHubUrl());
     }
 
     private void onRightHeaderTap() {
@@ -311,6 +313,7 @@ final class EpanchayatHub extends FrameLayout {
 
     private WebView createWebView() {
         WebView w = new WebView(getContext());
+        PortalSession.configureCookies(w);
         w.getSettings().setJavaScriptEnabled(true);
         w.getSettings().setDomStorageEnabled(true);
         w.getSettings().setAllowFileAccess(false);
@@ -379,13 +382,23 @@ final class EpanchayatHub extends FrameLayout {
                     } else if ("secondary_login".equals(activeScreen) && secError != null) {
                         showBanner(secError, msg, true);
                         setBusy(secBtn, true, "Continue");
-                    } else if (!msg.isEmpty()) {
+                    }
+                    if (!msg.isEmpty()) {
                         new AlertDialog.Builder(getContext())
                                 .setTitle("Portal Message")
                                 .setMessage(msg)
-                                .setPositiveButton("OK", null)
+                                .setPositiveButton("OK", (d, w) ->
+                                        activeWeb().evaluateJavascript("if(window.epHubEmitNow){window.epHubEmitNow();}", null))
+                                .setOnCancelListener(d ->
+                                        activeWeb().evaluateJavascript("if(window.epHubEmitNow){window.epHubEmitNow();}", null))
                                 .show();
                     }
+                    mainHandler.postDelayed(() -> {
+                        if (!disposed) activeWeb().evaluateJavascript("if(window.epHubEmitNow){window.epHubEmitNow();}", null);
+                    }, 300);
+                    mainHandler.postDelayed(() -> {
+                        if (!disposed) activeWeb().evaluateJavascript("if(window.epHubEmitNow){window.epHubEmitNow();}", null);
+                    }, 850);
                 });
                 return true;
             }
@@ -426,9 +439,21 @@ final class EpanchayatHub extends FrameLayout {
             switch (screen) {
                 case "dept_login": onDeptLogin(s); break;
                 case "otp": onOtp(s); break;
-                case "secondary_login": onSecondaryLogin(s); break;
-                case "hub_home": onHubHome(s); break;
-                case "module_menu": onModuleMenu(s); break;
+                case "secondary_login":
+                    PortalSession.markPrimaryLoggedIn();
+                    onSecondaryLogin(s);
+                    break;
+                case "hub_home":
+                    PortalSession.markPrimaryLoggedIn();
+                    onHubHome(s);
+                    break;
+                case "module_menu":
+                    PortalSession.markPrimaryLoggedIn();
+                    if (s.optString("url", "").toLowerCase().contains("/gpmwebnew/")) {
+                        PortalSession.markGpmLoggedIn();
+                    }
+                    onModuleMenu(s);
+                    break;
                 case "page_view": onPageView(s); break;
                 case "connecting":
                     if (!"connecting".equals(activeScreen)) {
@@ -697,8 +722,18 @@ final class EpanchayatHub extends FrameLayout {
                     if (isLogout) {
                         new AlertDialog.Builder(getContext())
                                 .setTitle("Logout")
-                                .setMessage("Log out from Telangana ePanchayat?")
-                                .setPositiveButton("Logout", (d, w) -> triggerForm(fIdx))
+                                .setMessage("Log out from Telangana ePanchayat? This also logs out Jalasiri Works.")
+                                .setPositiveButton("Logout", (d, w) -> {
+                                    lastHubState = null;
+                                    menuStack.clear();
+                                    renderConnecting("Logging out safely...");
+                                    web.loadUrl(PortalSession.LOGOUT_URL);
+                                    mainHandler.postDelayed(() -> PortalSession.clear(() -> mainHandler.post(() -> {
+                                        if (disposed) return;
+                                        web.loadUrl(PortalSession.START_URL);
+                                        mainHandler.postDelayed(loadTimeout, 25000);
+                                    })), 700);
+                                })
                                 .setNegativeButton("Cancel", null)
                                 .show();
                     } else {
