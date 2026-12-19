@@ -946,6 +946,10 @@ public class MainActivity extends Activity {
         menuScreenView = page;
         showFullScreenPage(page, null);
         if (section == MenuSection.REPORTS || section == MenuSection.EPANCHAYAT_REPORTS) {
+            if (section == MenuSection.EPANCHAYAT_REPORTS && layoutStateMatches()) {
+                prepareLandRates(false);
+                loadGpTax(enteringPanchayatReports, (report, message) -> {});
+            }
             preloadOfficialReports(enteringPanchayatReports);
             preloadHouseTax();
         }
@@ -1038,6 +1042,737 @@ public class MainActivity extends Activity {
             MenuSection section = sections[i];
             addActionTile(panel, names[i], icons[i], () -> showMenu(section));
         }
+        addActionTile(panel, LAND_TITLE, R.drawable.report_layout, () -> openLandRates(false));
+        addActionTile(panel, GP_TAX_TITLE, R.drawable.report_home, () -> openGpTax(false));
+        addActionTile(panel, HOUSE_TAX_CALC_TITLE, R.drawable.report_home, this::openHouseTaxCalc);
+    }
+
+    private static final String HOUSE_TAX_CALC_TITLE = "ఇంటి పన్ను లెక్కింపు";
+
+    private GradientDrawable taxCalcBox(boolean readOnly) {
+        GradientDrawable bg = new GradientDrawable();
+        if (darkTheme) {
+            bg.setColor(readOnly ? 0xff2f241d : 0xff433126);
+            bg.setStroke(dp(1), readOnly ? 0xff7e5f49 : 0xffd89865);
+        } else {
+            bg.setColor(readOnly ? 0xffefe3cf : 0xffffffff);
+            bg.setStroke(dp(1), readOnly ? 0xffb89f82 : 0xffa04620);
+        }
+        bg.setCornerRadius(dp(9));
+        return bg;
+    }
+
+    private TextView taxCalcLabel(LinearLayout parent, String text) {
+        TextView view = label(text, 14, darkTheme ? 0xffffe7cf : 0xff2b1f16, true);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(10);
+        params.bottomMargin = dp(3);
+        parent.addView(view, params);
+        return view;
+    }
+
+    private TextView taxCalcReadOnlyField(LinearLayout parent, String initial) {
+        TextView view = label(initial, 15, darkTheme ? 0xfff5e8d8 : 0xff1e1915, true);
+        view.setPadding(dp(12), dp(11), dp(12), dp(11));
+        view.setBackground(taxCalcBox(true));
+        view.setMinHeight(dp(44));
+        view.setGravity(Gravity.CENTER_VERTICAL);
+        parent.addView(view, new LinearLayout.LayoutParams(-1, -2));
+        return view;
+    }
+
+    private EditText taxCalcInput(LinearLayout parent, String hint, boolean allowDecimal) {
+        EditText input = new EditText(this);
+        input.setHint(hint);
+        input.setTextSize(15);
+        input.setSingleLine(true);
+        input.setTextColor(darkTheme ? 0xfffff4e8 : 0xff1e1915);
+        input.setHintTextColor(darkTheme ? 0xffb69e87 : 0xff7c6e60);
+        input.setPadding(dp(12), dp(10), dp(12), dp(10));
+        input.setBackground(taxCalcBox(false));
+        input.setMinHeight(dp(44));
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
+                | (allowDecimal ? android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL : 0));
+        parent.addView(input, new LinearLayout.LayoutParams(-1, -2));
+        return input;
+    }
+
+    private Spinner taxCalcSpinner(LinearLayout parent) {
+        Spinner spinner = new Spinner(this);
+        spinner.setBackground(taxCalcBox(false));
+        spinner.setPadding(dp(8), dp(4), dp(8), dp(4));
+        spinner.setMinimumHeight(dp(46));
+        parent.addView(spinner, new LinearLayout.LayoutParams(-1, -2));
+        return spinner;
+    }
+
+    private ArrayAdapter<HouseTaxCalc.Option> taxCalcAdapter(String prompt, List<HouseTaxCalc.Option> items) {
+        List<HouseTaxCalc.Option> all = new ArrayList<>();
+        all.add(new HouseTaxCalc.Option("", prompt));
+        all.addAll(items);
+        ArrayAdapter<HouseTaxCalc.Option> adapter = new ArrayAdapter<HouseTaxCalc.Option>(
+                this, android.R.layout.simple_spinner_item, all) {
+            @Override
+            public View getView(int position, View convertView, android.view.ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(darkTheme ? 0xfffff4e8 : 0xff1e1915);
+                tv.setTextSize(15);
+                tv.setSingleLine(false);
+                tv.setPadding(dp(6), dp(8), dp(24), dp(8));
+                return tv;
+            }
+
+            @Override
+            public View getDropDownView(int position, View convertView, android.view.ViewGroup parent) {
+                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+                tv.setTextColor(darkTheme ? 0xfffff4e8 : 0xff1e1915);
+                tv.setBackgroundColor(darkTheme ? 0xff38291f : 0xfffff5df);
+                tv.setTextSize(15);
+                tv.setSingleLine(false);
+                tv.setPadding(dp(14), dp(12), dp(14), dp(12));
+                return tv;
+            }
+        };
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        return adapter;
+    }
+
+    private HouseTaxCalc.Option selectedCalcOption(Spinner spinner) {
+        Object item = spinner.getSelectedItem();
+        return item instanceof HouseTaxCalc.Option ? (HouseTaxCalc.Option) item : null;
+    }
+
+    private void openHouseTaxCalc() {
+        LinearLayout panel = openReportPage(HOUSE_TAX_CALC_TITLE, () -> showMenu(MenuSection.EPANCHAYAT_REPORTS));
+        panel.setPadding(dp(12), dp(8), dp(12), dp(24));
+        String profile = tlrProfile();
+        String[] place = profile.split(Pattern.quote("|"), -1);
+        if (!layoutStateMatches() || place[0].isEmpty() || place[1].isEmpty() || place[2].isEmpty()) {
+            panel.addView(label("తెలంగాణ జిల్లా, మండలం, GP వివరాలను ప్రొఫైల్‌లో నమోదు చేయండి.",
+                    16, panchayatHeadingColor(), true));
+            return;
+        }
+        addMenuItem(panel, "రిఫ్రెష్ / Refresh", this::openHouseTaxCalc);
+        TextView status = label("పోర్టల్ నుండి వివరాలు తెస్తున్నాం…", 14, panchayatHeadingColor(), true);
+        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, -2);
+        statusParams.topMargin = dp(6);
+        statusParams.bottomMargin = dp(6);
+        panel.addView(status, statusParams);
+
+        LinearLayout formCard = new LinearLayout(this);
+        formCard.setOrientation(LinearLayout.VERTICAL);
+        formCard.setPadding(dp(12), dp(6), dp(12), dp(14));
+        new ReportMenuDesign(this, darkTheme).cardSurface(formCard);
+        panel.addView(formCard, new LinearLayout.LayoutParams(-1, -2));
+
+        // 1. Nature of Usage (Residential default)
+        taxCalcLabel(formCard, "వినియోగ స్వభావం / Nature of Usage *");
+        RadioGroup natureGroup = new RadioGroup(this);
+        natureGroup.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton rbRes = new RadioButton(this);
+        rbRes.setId(View.generateViewId());
+        rbRes.setText("Residential");
+        rbRes.setTextSize(15);
+        rbRes.setTextColor(darkTheme ? 0xfffff4e8 : 0xff1e1915);
+        RadioButton rbCom = new RadioButton(this);
+        rbCom.setId(View.generateViewId());
+        rbCom.setText("Commercial");
+        rbCom.setTextSize(15);
+        rbCom.setTextColor(darkTheme ? 0xfffff4e8 : 0xff1e1915);
+        LinearLayout.LayoutParams rbParams = new LinearLayout.LayoutParams(-2, -2);
+        rbParams.rightMargin = dp(20);
+        natureGroup.addView(rbRes, rbParams);
+        natureGroup.addView(rbCom);
+        rbRes.setChecked(true);
+        formCard.addView(natureGroup);
+
+        // 2-4. District, Mandal, Gram Panchayat (auto-matched from profile)
+        taxCalcLabel(formCard, "జిల్లా / District");
+        TextView districtField = taxCalcReadOnlyField(formCard, place[0]);
+        taxCalcLabel(formCard, "మండలం / Mandal");
+        TextView mandalField = taxCalcReadOnlyField(formCard, place[1]);
+        taxCalcLabel(formCard, "గ్రామ పంచాయతీ / Gram Panchayat");
+        TextView gpField = taxCalcReadOnlyField(formCard, place[2]);
+
+        // 5. Village (auto-selected if unique, dropdown if multiple)
+        taxCalcLabel(formCard, "గ్రామం / Village *");
+        Spinner villageSpinner = taxCalcSpinner(formCard);
+
+        // 6. Village Locality
+        taxCalcLabel(formCard, "విలేజ్ లోకాలిటీ / Village Locality *");
+        Spinner localitySpinner = taxCalcSpinner(formCard);
+
+        // 7-9. Usage, Building Classification, Exemption (loaded from portal, no default prefill)
+        taxCalcLabel(formCard, "యూసేజ్ / Usage *");
+        Spinner usageSpinner = taxCalcSpinner(formCard);
+        taxCalcLabel(formCard, "బిల్డింగ్ క్లాసిఫికేషన్ / Building Classification *");
+        Spinner bldgSpinner = taxCalcSpinner(formCard);
+        taxCalcLabel(formCard, "ఎగ్జంప్షన్ / Exemption *");
+        Spinner exemptionSpinner = taxCalcSpinner(formCard);
+
+        // 10-11. Length & Breadth
+        taxCalcLabel(formCard, "పొడవు / Length (Feet)");
+        EditText lengthInput = taxCalcInput(formCard, "ఉదా: 30", true);
+        taxCalcLabel(formCard, "వెడల్పు / Breadth (Feet)");
+        EditText breadthInput = taxCalcInput(formCard, "ఉదా: 20", true);
+
+        // 12-13. Plinth Area & Plot Area (auto-computed from Length & Breadth, editable)
+        taxCalcLabel(formCard, "ప్లింత్ ఏరియా / Plinth Area (Sq.Feet) *");
+        EditText plinthAreaInput = taxCalcInput(formCard, "ఆటోగా లెక్కించబడుతుంది", true);
+        taxCalcLabel(formCard, "ప్లాట్ ఏరియా / Plot Area (Sq.Yard) *");
+        EditText plotAreaInput = taxCalcInput(formCard, "ఆటోగా లెక్కించబడుతుంది", true);
+
+        // 14-17. Land Value, Total Plot Value, Unit Cost, Total Unit Cost
+        taxCalcLabel(formCard, "అంచనా భూమి విలువ / Estimated Land Value (₹/Sq.Yard) *");
+        TextView landValueField = taxCalcReadOnlyField(formCard, "—");
+        taxCalcLabel(formCard, "మొత్తం అంచనా ప్లాట్ విలువ / Total Estimated Plot Value (₹) *");
+        TextView totalPlotValueField = taxCalcReadOnlyField(formCard, "—");
+        taxCalcLabel(formCard, "అంచనా యూనిట్ కాస్ట్ / Estimated Unit Cost (₹/Sq.Feet) *");
+        TextView unitCostField = taxCalcReadOnlyField(formCard, "—");
+        taxCalcLabel(formCard, "మొత్తం యూనిట్ కాస్ట్ / Total Unit Cost (₹)");
+        TextView totalUnitCostField = taxCalcReadOnlyField(formCard, "—");
+
+        // Calculate button
+        Button calcButton = new Button(this);
+        calcButton.setText("లెక్కించు / Calculate");
+        calcButton.setAllCaps(false);
+        calcButton.setTextSize(16);
+        calcButton.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        calcButton.setTextColor(Color.WHITE);
+        GradientDrawable btnBg = new GradientDrawable();
+        btnBg.setColor(0xff174887);
+        btnBg.setCornerRadius(dp(11));
+        calcButton.setBackground(btnBg);
+        calcButton.setEnabled(false);
+        LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(-1, dp(50));
+        btnParams.topMargin = dp(16);
+        formCard.addView(calcButton, btnParams);
+
+        LinearLayout resultContainer = new LinearLayout(this);
+        resultContainer.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams resParams = new LinearLayout.LayoutParams(-1, -2);
+        resParams.topMargin = dp(12);
+        panel.addView(resultContainer, resParams);
+
+        final View screen = currentScreenView;
+        final HouseTaxCalc client = new HouseTaxCalc();
+        final HouseTaxCalc.LoadedProfile[] loadedRef = new HouseTaxCalc.LoadedProfile[1];
+        final String[] landValueRef = {"", ""};
+        final String[] unitCostRef = {""};
+        final int[] locSeq = {0};
+        final int[] landSeq = {0};
+        final int[] unitSeq = {0};
+        final boolean[] updatingAreas = {false};
+        final android.os.Handler debounce = new android.os.Handler(android.os.Looper.getMainLooper());
+        final Runnable[] pendingLandFetch = new Runnable[1];
+
+        Runnable updateTotalUnitCost = () -> {
+            double area = HouseTaxCalc.parsePositive(plinthAreaInput.getText().toString());
+            double unit = HouseTaxCalc.parsePositive(unitCostRef[0]);
+            if (area > 0 && unit > 0) {
+                totalUnitCostField.setText(String.valueOf(Math.round(area * unit)));
+            } else {
+                totalUnitCostField.setText("—");
+            }
+        };
+
+        Runnable fetchLandValue = () -> {
+            if (loadedRef[0] == null || screen != currentScreenView || isDestroyed()) return;
+            HouseTaxCalc.Option v = selectedCalcOption(villageSpinner);
+            HouseTaxCalc.Option loc = selectedCalcOption(localitySpinner);
+            String areaText = plotAreaInput.getText().toString().trim();
+            double area = HouseTaxCalc.parsePositive(areaText);
+            if (v == null || v.value.isEmpty() || loc == null || loc.value.isEmpty() || area <= 0) {
+                landValueRef[0] = "";
+                landValueRef[1] = "";
+                landValueField.setText("—");
+                totalPlotValueField.setText("—");
+                return;
+            }
+            int seq = ++landSeq[0];
+            String natureUse = rbRes.isChecked() ? "01" : "02";
+            String gpCode = loadedRef[0].gpCode;
+            landValueField.setText("తెస్తున్నాం…");
+            totalPlotValueField.setText("—");
+            new Thread(() -> {
+                try {
+                    String[] values = client.loadLandValue(gpCode, areaText, loc.value, natureUse, v.value);
+                    runOnUiThread(() -> {
+                        if (screen != currentScreenView || isDestroyed() || seq != landSeq[0]) return;
+                        landValueRef[0] = values[0];
+                        landValueRef[1] = values[1];
+                        if (values[0].isEmpty()) {
+                            landValueField.setText("అందుబాటులో లేదు");
+                            totalPlotValueField.setText("—");
+                        } else {
+                            landValueField.setText(values[0]);
+                            totalPlotValueField.setText(values[1]);
+                        }
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> {
+                        if (screen != currentScreenView || isDestroyed() || seq != landSeq[0]) return;
+                        landValueRef[0] = "";
+                        landValueRef[1] = "";
+                        landValueField.setText("లోపం — మళ్లీ ప్రయత్నించండి");
+                        totalPlotValueField.setText("—");
+                    });
+                }
+            }, "htax-land-value").start();
+        };
+
+        Runnable scheduleLandFetch = () -> {
+            if (pendingLandFetch[0] != null) debounce.removeCallbacks(pendingLandFetch[0]);
+            pendingLandFetch[0] = fetchLandValue;
+            debounce.postDelayed(pendingLandFetch[0], 450);
+        };
+
+        Runnable reloadLocalities = () -> {
+            if (loadedRef[0] == null || screen != currentScreenView || isDestroyed()) return;
+            HouseTaxCalc.Option v = selectedCalcOption(villageSpinner);
+            landValueRef[0] = "";
+            landValueRef[1] = "";
+            landValueField.setText("—");
+            totalPlotValueField.setText("—");
+            localitySpinner.setAdapter(taxCalcAdapter("లోకాలిటీలు తెస్తున్నాం…", Collections.emptyList()));
+            if (v == null || v.value.isEmpty()) {
+                localitySpinner.setAdapter(taxCalcAdapter("-- విలేజ్ లోకాలిటీ ఎంచుకోండి --", Collections.emptyList()));
+                return;
+            }
+            int seq = ++locSeq[0];
+            String natureUse = rbRes.isChecked() ? "01" : "02";
+            String gpCode = loadedRef[0].gpCode;
+            new Thread(() -> {
+                try {
+                    List<HouseTaxCalc.Option> locs = client.loadLocalities(v.value, gpCode, natureUse);
+                    runOnUiThread(() -> {
+                        if (screen != currentScreenView || isDestroyed() || seq != locSeq[0]) return;
+                        if (locs.isEmpty()) {
+                            localitySpinner.setAdapter(taxCalcAdapter("లోకాలిటీలు అందుబాటులో లేవు", Collections.emptyList()));
+                            status.setText("ఎంచుకున్న గ్రామానికి లోకాలిటీలు అందుబాటులో లేవు.");
+                        } else {
+                            localitySpinner.setAdapter(taxCalcAdapter("-- విలేజ్ లోకాలిటీ ఎంచుకోండి --", locs));
+                            status.setText("వివరాలు సరిపోలాయి. లోకాలిటీ మరియు మిగిలిన ఫీల్డ్‌లు ఎంచుకోండి.");
+                        }
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> {
+                        if (screen != currentScreenView || isDestroyed() || seq != locSeq[0]) return;
+                        localitySpinner.setAdapter(taxCalcAdapter("లోకాలిటీలు తెచ్చేటప్పుడు లోపం", Collections.emptyList()));
+                        status.setText("లోకాలిటీలు పొందలేకపోయాం: " + e.getMessage());
+                    });
+                }
+            }, "htax-localities").start();
+        };
+
+        natureGroup.setOnCheckedChangeListener((group, checkedId) -> reloadLocalities.run());
+
+        villageSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (loadedRef[0] != null) reloadLocalities.run();
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+
+        localitySpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                scheduleLandFetch.run();
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+
+        bldgSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (loadedRef[0] == null) return;
+                HouseTaxCalc.Option opt = selectedCalcOption(bldgSpinner);
+                unitCostRef[0] = "";
+                totalUnitCostField.setText("—");
+                if (opt == null || opt.value.isEmpty()) {
+                    unitCostField.setText("—");
+                    return;
+                }
+                int seq = ++unitSeq[0];
+                String gpCode = loadedRef[0].gpCode;
+                unitCostField.setText("తెస్తున్నాం…");
+                new Thread(() -> {
+                    try {
+                        String cost = client.loadUnitCost(opt.value, gpCode);
+                        runOnUiThread(() -> {
+                            if (screen != currentScreenView || isDestroyed() || seq != unitSeq[0]) return;
+                            unitCostRef[0] = cost;
+                            unitCostField.setText(cost);
+                            updateTotalUnitCost.run();
+                        });
+                    } catch (Exception e) {
+                        runOnUiThread(() -> {
+                            if (screen != currentScreenView || isDestroyed() || seq != unitSeq[0]) return;
+                            unitCostRef[0] = "";
+                            unitCostField.setText("అందుబాటులో లేదు");
+                            updateTotalUnitCost.run();
+                        });
+                    }
+                }, "htax-unit-cost").start();
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+
+        android.text.TextWatcher dimWatcher = new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                if (updatingAreas[0]) return;
+                double l = HouseTaxCalc.parsePositive(lengthInput.getText().toString());
+                double b = HouseTaxCalc.parsePositive(breadthInput.getText().toString());
+                updatingAreas[0] = true;
+                if (l > 0 && b > 0) {
+                    double sqFt = l * b;
+                    plinthAreaInput.setText(String.valueOf(Math.round(sqFt)));
+                    plotAreaInput.setText(String.format(Locale.US, "%.2f", sqFt / 9.0));
+                } else {
+                    plinthAreaInput.setText("");
+                    plotAreaInput.setText("");
+                }
+                updatingAreas[0] = false;
+                updateTotalUnitCost.run();
+                scheduleLandFetch.run();
+            }
+        };
+        lengthInput.addTextChangedListener(dimWatcher);
+        breadthInput.addTextChangedListener(dimWatcher);
+
+        plinthAreaInput.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                if (!updatingAreas[0]) updateTotalUnitCost.run();
+            }
+        });
+
+        plotAreaInput.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                if (!updatingAreas[0]) scheduleLandFetch.run();
+            }
+        });
+
+        calcButton.setOnClickListener(v -> {
+            HouseTaxCalc.LoadedProfile lp = loadedRef[0];
+            if (lp == null) return;
+            HouseTaxCalc.Option village = selectedCalcOption(villageSpinner);
+            HouseTaxCalc.Option locality = selectedCalcOption(localitySpinner);
+            HouseTaxCalc.Option usage = selectedCalcOption(usageSpinner);
+            HouseTaxCalc.Option bldg = selectedCalcOption(bldgSpinner);
+            HouseTaxCalc.Option exmp = selectedCalcOption(exemptionSpinner);
+            String plotAreaStr = plotAreaInput.getText().toString().trim();
+            String plinthAreaStr = plinthAreaInput.getText().toString().trim();
+            if (village == null || village.value.isEmpty()) {
+                status.setText("దయచేసి గ్రామాన్ని ఎంచుకోండి."); return;
+            }
+            if (locality == null || locality.value.isEmpty()) {
+                status.setText("దయచేసి విలేజ్ లోకాలిటీని ఎంచుకోండి."); return;
+            }
+            if (usage == null || usage.value.isEmpty()) {
+                status.setText("దయచేసి యూసేజ్ ఎంచుకోండి."); return;
+            }
+            if (bldg == null || bldg.value.isEmpty()) {
+                status.setText("దయచేసి బిల్డింగ్ క్లాసిఫికేషన్ ఎంచుకోండి."); return;
+            }
+            if (exmp == null || exmp.value.isEmpty()) {
+                status.setText("దయచేసి ఎగ్జంప్షన్ ఎంచుకోండి."); return;
+            }
+            if (HouseTaxCalc.parsePositive(plotAreaStr) <= 0 || HouseTaxCalc.parsePositive(plinthAreaStr) <= 0) {
+                status.setText("దయచేసి పొడవు, వెడల్పు లేదా ఏరియా విలువలను నమోదు చేయండి."); return;
+            }
+            if (landValueRef[0].isEmpty() || landValueRef[1].isEmpty()) {
+                status.setText("భూమి విలువ పోర్టల్ నుండి ఇంకా రాలేదు. కొంచెం ఆగి ప్రయత్నించండి."); return;
+            }
+            if (unitCostRef[0].isEmpty()) {
+                status.setText("యూనిట్ కాస్ట్ పోర్టల్ నుండి ఇంకా రాలేదు. కొంచెం ఆగి ప్రయత్నించండి."); return;
+            }
+            double pArea = HouseTaxCalc.parsePositive(plinthAreaStr);
+            double uCost = HouseTaxCalc.parsePositive(unitCostRef[0]);
+            String totCost = String.valueOf(Math.round(pArea * uCost));
+            String lenText = lengthInput.getText().toString().trim();
+            String brdText = breadthInput.getText().toString().trim();
+            HouseTaxCalc.CalculationInput input = new HouseTaxCalc.CalculationInput(
+                    rbRes.isChecked() ? "01" : "02",
+                    lp.districtCode, lp.mandalCode, lp.gpCode,
+                    village.value, locality.value,
+                    lenText, brdText, plotAreaStr,
+                    landValueRef[0], landValueRef[1],
+                    usage.value, bldg.value, exmp.value,
+                    lenText, brdText, plinthAreaStr,
+                    unitCostRef[0], totCost
+            );
+            calcButton.setEnabled(false);
+            status.setText("ఇంటి పన్ను లెక్కిస్తున్నాం…");
+            resultContainer.removeAllViews();
+            new Thread(() -> {
+                try {
+                    HouseTaxCalc.TaxResult result = client.calculate(input);
+                    runOnUiThread(() -> {
+                        if (screen != currentScreenView || isDestroyed()) return;
+                        calcButton.setEnabled(true);
+                        status.setText("లెక్కింపు పూర్తయింది.");
+                        renderHouseTaxResult(resultContainer, result);
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> {
+                        if (screen != currentScreenView || isDestroyed()) return;
+                        calcButton.setEnabled(true);
+                        status.setText("లెక్కింపులో లోపం: " + e.getMessage());
+                    });
+                }
+            }, "htax-calculate").start();
+        });
+
+        // Initial load from portal matching GP profile
+        new Thread(() -> {
+            try {
+                HouseTaxCalc.LoadedProfile loaded = client.loadProfile(place);
+                runOnUiThread(() -> {
+                    if (screen != currentScreenView || isDestroyed()) return;
+                    loadedRef[0] = loaded;
+                    districtField.setText(loaded.districtName);
+                    mandalField.setText(loaded.mandalName);
+                    gpField.setText(loaded.gpName);
+                    usageSpinner.setAdapter(taxCalcAdapter("-- యూసేజ్ ఎంచుకోండి --", loaded.usages));
+                    bldgSpinner.setAdapter(taxCalcAdapter("-- బిల్డింగ్ క్లాసిఫికేషన్ ఎంచుకోండి --", loaded.classifications));
+                    exemptionSpinner.setAdapter(taxCalcAdapter("-- ఎగ్జంప్షన్ ఎంచుకోండి --", loaded.exemptions));
+                    if (loaded.villages.size() == 1) {
+                        villageSpinner.setAdapter(taxCalcAdapter("-- గ్రామం ఎంచుకోండి --", loaded.villages));
+                        villageSpinner.setSelection(1);
+                    } else {
+                        villageSpinner.setAdapter(taxCalcAdapter("-- గ్రామం ఎంచుకోండి --", loaded.villages));
+                        status.setText("ఈ గ్రామ పంచాయతీలో " + loaded.villages.size() + " గ్రామాలు ఉన్నాయి. సరైన గ్రామాన్ని ఎంచుకోండి.");
+                    }
+                    calcButton.setEnabled(true);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (screen != currentScreenView || isDestroyed()) return;
+                    status.setText("పోర్టల్ నుండి ప్రొఫైల్ లోడ్ కాలేదు: " + e.getMessage());
+                });
+            }
+        }, "htax-calc-init").start();
+    }
+
+    private void renderHouseTaxResult(LinearLayout container, HouseTaxCalc.TaxResult result) {
+        container.removeAllViews();
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(darkTheme ? 0xff2b231d : 0xffffffff);
+        cardBg.setStroke(dp(1), 0xff174887);
+        cardBg.setCornerRadius(dp(12));
+        card.setBackground(cardBg);
+        card.setClipToOutline(true);
+
+        TextView header = label("ఇంటి పన్ను వివరాలు / House Tax Details (₹)", 16, Color.WHITE, true);
+        header.setBackgroundColor(0xff174887);
+        header.setPadding(dp(14), dp(12), dp(14), dp(12));
+        header.setGravity(Gravity.CENTER);
+        card.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        for (int i = 0; i < result.rows.size(); i++) {
+            String[] row = result.rows.get(i);
+            boolean isTotal = row[0].toLowerCase(Locale.ROOT).contains("total tax");
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            line.setPadding(dp(14), dp(isTotal ? 12 : 9), dp(14), dp(isTotal ? 12 : 9));
+            if (isTotal) {
+                line.setBackgroundColor(darkTheme ? 0xff1e3a2b : 0xffe4f3e8);
+            } else if (i % 2 == 1) {
+                line.setBackgroundColor(darkTheme ? 0xff352b24 : 0xfff8f4ee);
+            }
+            TextView keyView = label(houseTaxRowLabel(row[0], isTotal),
+                    isTotal ? 16 : 14,
+                    isTotal ? (darkTheme ? 0xffb7f5cc : 0xff165432) : (darkTheme ? 0xfffff4e8 : 0xff221c17),
+                    isTotal);
+            TextView valView = label("₹ " + row[1],
+                    isTotal ? 17 : 15,
+                    isTotal ? (darkTheme ? 0xffb7f5cc : 0xff165432) : 0xff174887,
+                    true);
+            valView.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            line.addView(keyView, new LinearLayout.LayoutParams(0, -2, 1f));
+            line.addView(valView, new LinearLayout.LayoutParams(-2, -2));
+            card.addView(line, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        container.addView(card, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private String houseTaxRowLabel(String raw, boolean isTotal) {
+        if (isTotal) return "మొత్తం పన్ను / Total Tax";
+        String lower = raw.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("house tax")) return "ఇంటి పన్ను / " + raw;
+        if (lower.startsWith("library cess")) return "గ్రంథాలయ సెస్ / " + raw;
+        if (lower.startsWith("drainage")) return "డ్రైనేజీ పన్ను / " + raw;
+        if (lower.startsWith("lighting")) return "లైటింగ్ పన్ను / " + raw;
+        if (lower.startsWith("water tax")) return "నీటి పన్ను / " + raw;
+        return raw;
+    }
+
+    private static final String GP_TAX_TITLE = "ఇంటి పన్ను ప్రామాణిక రేట్లు";
+
+    private void loadGpTax(boolean refresh, OfficialReportPreload.Result listener) {
+        String profile = tlrProfile();
+        String[] place = profile.split(Pattern.quote("|"), -1);
+        if (!layoutStateMatches() || place[0].isEmpty() || place[1].isEmpty() || place[2].isEmpty()) {
+            listener.ready(null, "తెలంగాణ జిల్లా, మండలం, GP వివరాలను ప్రొఫైల్‌లో నమోదు చేయండి.");
+            return;
+        }
+        prepareReportProfile(profile);
+        reportPreload.load("GP_TAX_STANDARDS", refresh, callback -> {
+            Thread worker = new Thread(() -> {
+                try {
+                    JSONObject report = new GpTaxStandards().load(place);
+                    runOnUiThread(() -> callback.ready(report, ""));
+                } catch (Exception error) {
+                    runOnUiThread(() -> callback.ready(null, "రేట్లు పొందలేకపోయాం. " + error.getLocalizedMessage()));
+                }
+            }, "gp-tax-standards");
+            worker.start();
+            return worker::interrupt;
+        }, listener);
+    }
+
+    private void openGpTax(boolean refresh) {
+        LinearLayout panel = openReportPage(GP_TAX_TITLE, () -> showMenu(MenuSection.EPANCHAYAT_REPORTS));
+        addMenuItem(panel, "రిఫ్రెష్", () -> openGpTax(true));
+        TextView status = label("GP రేట్లు తెస్తున్నాం…", 16, panchayatHeadingColor(), true);
+        panel.addView(status);
+        View screen = currentScreenView;
+        loadGpTax(refresh, (report, message) -> {
+            if (screen != currentScreenView || isDestroyed()) return;
+            if (report == null) { status.setText(message); return; }
+            status.setText(reportPlace() + "\n" + report.optString("gp") + " · GP " + report.optString("id"));
+            org.json.JSONArray rows = report.optJSONArray("rates");
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(dp(12), dp(10), dp(12), dp(10));
+                new ReportMenuDesign(this, darkTheme).cardSurface(card);
+                for (String[] field : GpTaxStandards.FIELDS) {
+                    TextView line = label(field[1] + "   " + GpTaxStandards.display(row, field), 16, panchayatHeadingColor(), true);
+                    line.setPadding(0, dp(4), 0, dp(4));
+                    card.addView(line);
+                }
+                panel.addView(card);
+            }
+        });
+    }
+
+    private static final String LAND_TITLE = "భూమి యూనిట్ రేట్లు";
+    private String landScope = "";
+    private long landStarted;
+    private java.util.concurrent.CompletableFuture<LandUnitRates> landSource;
+    private java.util.concurrent.CompletableFuture<List<String[]>> landRows;
+    private String landVillage = "";
+    private long landFetched;
+
+    private void prepareLandRates(boolean refresh) {
+        String scope = tlrProfile();
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!refresh && scope.equals(landScope) && landSource != null && now - landStarted < 3600000) return;
+        landScope = scope;
+        landStarted = now;
+        landRows = null;
+        landVillage = "";
+        landFetched = 0;
+        String[] place = scope.split(Pattern.quote("|"), -1);
+        landSource = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try { return new LandUnitRates(place[0], place[1]); }
+            catch (java.io.IOException e) { throw new java.util.concurrent.CompletionException(e); }
+        });
+        java.util.concurrent.CompletableFuture<LandUnitRates> request = landSource;
+        request.thenAccept(source -> runOnUiThread(() -> {
+            if (landSource != request || isDestroyed() || !scope.equals(tlrProfile())) return;
+            String id = mappedVillage(source, scope, place[2]);
+            if (id != null) fetchLandRows(source, id);
+        }));
+    }
+
+    private String mappedVillage(LandUnitRates source, String scope, String gp) {
+        String saved = prefs.getString("land_village:" + scope, "");
+        String savedName = prefs.getString("land_name:" + scope, "");
+        if (savedName.equals(source.villages.get(saved))) return saved;
+        return LandUnitRates.unique(source.villages, gp);
+    }
+
+    private java.util.concurrent.CompletableFuture<List<String[]>> fetchLandRows(LandUnitRates source, String id) {
+        if (id.equals(landVillage) && landRows != null) return landRows;
+        landVillage = id;
+        landFetched = 0;
+        landRows = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try { return source.fetch(id); }
+            catch (java.io.IOException e) { throw new java.util.concurrent.CompletionException(e); }
+        });
+        java.util.concurrent.CompletableFuture<List<String[]>> request = landRows;
+        request.thenRun(() -> runOnUiThread(() -> {
+            if (request == landRows && landFetched == 0) landFetched = System.currentTimeMillis();
+        }));
+        return request;
+    }
+
+    private void openLandRates(boolean refresh) {
+        LinearLayout panel = openReportPage(LAND_TITLE, () -> showMenu(MenuSection.EPANCHAYAT_REPORTS));
+        String scope = tlrProfile();
+        String gp = prefs.getString(PROFILE_VILLAGE, "").trim();
+        if (!layoutStateMatches() || gp.isEmpty()) {
+            panel.addView(label("తెలంగాణ జిల్లా, మండలం, GP వివరాలను ప్రొఫైల్‌లో నమోదు చేయండి.", 16, panchayatHeadingColor(), true));
+            return;
+        }
+        addMenuItem(panel, "రిఫ్రెష్", () -> openLandRates(true));
+        TextView status = label("రిజిస్ట్రేషన్ శాఖ నుంచి రేట్లు తెస్తున్నాం…", 15, panchayatHeadingColor(), true);
+        panel.addView(status);
+        View screen = currentScreenView;
+        prepareLandRates(refresh);
+        landSource.whenComplete((source, error) -> runOnUiThread(() -> {
+            if (isDestroyed() || screen != currentScreenView || !scope.equals(tlrProfile())) return;
+            if (error != null) { landError(status, error); return; }
+            String id = mappedVillage(source, scope, gp);
+            Runnable choose = () -> {
+                String[] ids = source.villages.keySet().toArray(new String[0]);
+                String[] names = source.villages.values().toArray(new String[0]);
+                new AlertDialog.Builder(this).setTitle(gp + " GPకి సరైన రిజిస్ట్రేషన్ గ్రామం")
+                        .setItems(names, (dialog, i) -> {
+                            prefs.edit().putString("land_village:" + scope, ids[i])
+                                    .putString("land_name:" + scope, names[i]).apply();
+                            openLandRates(false);
+                        }).setNegativeButton("రద్దు", null).show();
+            };
+            addMenuItem(panel, "రిజిస్ట్రేషన్ గ్రామం ఎంచుకోండి", choose);
+            if (id == null) {
+                status.setText("GP పేరు ఖచ్చితంగా సరిపోలలేదు. ఈ మండలంలో సరైన గ్రామాన్ని ఎంచుకోండి.");
+                choose.run();
+                return;
+            }
+            fetchLandRows(source, id).whenComplete((rows, failure) -> runOnUiThread(() -> {
+                if (isDestroyed() || screen != currentScreenView || !scope.equals(tlrProfile())) return;
+                if (failure != null) { landError(status, failure); return; }
+                if (landFetched == 0) landFetched = System.currentTimeMillis();
+                status.setText(source.district + " · " + source.mandal + " · " + source.villages.get(id)
+                        + "\nరిజిస్ట్రేషన్ శాఖ · వ్యవసాయేతర భూమి · ₹/చదరపు గజం\nచివరిసారి పొందిన సమయం: "
+                        + java.text.DateFormat.getDateTimeInstance().format(new Date(landFetched)));
+                for (String[] row : rows) {
+                    TextView card = label(row[0] + " " + row[2] + "\nవార్డు–బ్లాక్: " + row[1]
+                            + "\n₹" + row[3] + " / చదరపు గజం\nఅమలు తేదీ: " + row[4], 16, panchayatHeadingColor(), true);
+                    card.setPadding(dp(12), dp(10), dp(12), dp(10));
+                    new ReportMenuDesign(this, darkTheme).cardSurface(card);
+                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+                    params.topMargin = dp(7);
+                    panel.addView(card, params);
+                }
+            }));
+        }));
+    }
+
+    private void landError(TextView status, Throwable failure) {
+        Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+        status.setText("రేట్లు చూపించలేకపోయాం. రిఫ్రెష్ చేసి మళ్లీ ప్రయత్నించండి.\n" + cause.getMessage());
     }
 
     private void openLabourAttendance() {

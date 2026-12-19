@@ -13,12 +13,13 @@ android {
         applicationId 'com.example.demandregistersearch'
         minSdk 24
         targetSdk 35
-        versionCode 35
-        versionName '2.2.9'
+        versionCode 36
+        versionName '2.2.10'
     }
 }
 
 dependencies {
+    implementation 'org.jsoup:jsoup:1.15.4'
     implementation platform('com.google.firebase:firebase-bom:35.2.0')
     implementation 'com.google.firebase:firebase-auth'
     implementation 'com.google.firebase:firebase-firestore'
