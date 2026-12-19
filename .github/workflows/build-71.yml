@@ -1,0 +1,33 @@
+name: Build Demand Register 7.1
+on:
+  push:
+    branches: ['build/verify-7.1']
+permissions:
+  contents: read
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Restore Firebase build configuration from 2.7
+        run: |
+          curl --fail --silent --show-error --location --retry 2 https://github.com/sasydasari143-eng/demand-register/releases/download/v2.7/DemandRegister-2.7-Release.apk --output previous.apk
+          echo '79e386c18041e2567a6f83d671cac4ec09b537a6fc724fe7ccc635cfbb182bda  previous.apk' | sha256sum --check
+          aapt2_path=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)
+          python .github/firebase-from-apk.py "$aapt2_path" previous.apk app/google-services.json
+      - name: Run unit tests and assemble the release APK
+        run: |
+          sed -i "s|mavenCentral()|maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }; mavenCentral()|g" settings.gradle
+          rm gradle/gradle-daemon-jvm.properties
+          bash gradlew --no-daemon testReleaseUnitTest assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: demand-register-7.1-firebase-unsigned
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
