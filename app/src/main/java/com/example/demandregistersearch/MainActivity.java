@@ -148,23 +148,6 @@ public class MainActivity extends Activity {
         JALASIRI("జలసిరి వర్క్స్ ఎంట్రీ"),
         SETTINGS("Settings");
 
-        boolean usesPanchayatReportStyle() {
-            switch (this) {
-                case EPANCHAYAT_REPORTS:
-                case TLR:
-                case LAYOUT:
-                case MUTATION:
-                case ASSESSMENT:
-                case BUILDING_PERMISSION:
-                case EPMIS:
-                case HOUSE_TAX:
-                case JALASIRI:
-                    return true;
-                default:
-                    return false;
-            }
-        }
-
         final String title;
         final String service;
 
@@ -402,9 +385,9 @@ public class MainActivity extends Activity {
         form.addView(message);
         TextView submit = createFirestoreDeleteButton(creatingAccount ? "ఖాతా సృష్టించండి" : "సైన్ ఇన్ చేసి కొనసాగించండి",true);
         form.addView(submit,new LinearLayout.LayoutParams(-1,-2));
-        TextView switchMode = addMenuItem(form, creatingAccount ? "సైన్ ఇన్‌కు తిరిగి వెళ్లండి" : "కొత్త ఖాతా సృష్టించండి",
+        TextView switchMode = addFormItem(form, creatingAccount ? "సైన్ ఇన్‌కు తిరిగి వెళ్లండి" : "కొత్త ఖాతా సృష్టించండి",
                 () -> showAccountEntry(!creatingAccount));
-        TextView skip = addMenuItem(form,"స్కిప్",() -> {
+        TextView skip = addFormItem(form,"స్కిప్",() -> {
             selectExcelSource();
             if (hasProfile()) buildScreen();
             else showProfileSetup();
@@ -834,6 +817,17 @@ public class MainActivity extends Activity {
     }
 
     private TextView addMenuItem(LinearLayout panel, String text, Runnable action) {
+        return addActionTile(panel, text.trim(), R.drawable.report_epmis, action);
+    }
+
+    private TextView addActionTile(LinearLayout panel, String title, int icon, Runnable action) {
+        ReportMenuDesign design = new ReportMenuDesign(this, darkTheme);
+        TextView tile = design.tile(title, icon, action);
+        design.addTile(panel, tile);
+        return tile;
+    }
+
+    private TextView addFormItem(LinearLayout panel, String text, Runnable action) {
         TextView item = label(text, 15, Color.rgb(43, 66, 54), true);
         item.setGravity(Gravity.CENTER_VERTICAL);
         item.setPadding(dp(10), dp(9), dp(10), dp(9));
@@ -897,23 +891,10 @@ public class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(uiFill(Color.rgb(248,249,250)));
         applySafeWindowInsets(page,0,4,8);
-        LinearLayout header = new LinearLayout(this);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(12));
-        TextView back = label("‹", 34, Color.rgb(35,45,42), true);
-        back.setGravity(Gravity.CENTER);
-        back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
-        header.addView(back,new LinearLayout.LayoutParams(dp(46),dp(46)));
-        if (section == MenuSection.EPANCHAYAT_REPORTS) {
-            ReportMenuDesign design = new ReportMenuDesign(this, darkTheme);
-            page.setBackgroundColor(design.pageColor(false));
-            page.addView(design.header(section.title, reportPlace(), false, this::onBackPressed));
-        } else {
-            addGreenHeader(header, section == null ? "మెనూ" : section.title);
-            page.addView(header);
-        }
-        back.setContentDescription("వెనక్కి");
-        back.setOnClickListener(v -> onBackPressed());
+        ReportMenuDesign design = new ReportMenuDesign(this, darkTheme);
+        page.setBackgroundColor(design.pageColor(false));
+        page.addView(design.header(section == null ? "మెనూ" : section.title,
+                reportPlace(), false, this::onBackPressed));
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -927,10 +908,10 @@ public class MainActivity extends Activity {
                     addMenuTile(panel, entry);
                 }
             }
-            styleMenuBox(addMenuItem(panel, "✎  కార్యదర్శి వివరాలు మార్చండి", () -> {
+            addActionTile(panel, "కార్యదర్శి వివరాలు మార్చండి", R.drawable.report_person, () -> {
                 returnToMainScreen();
                 showProfileSetup();
-            }));
+            });
             addMenuTile(panel, MenuSection.SETTINGS);
         } else {
             switch (section) {
@@ -1053,16 +1034,9 @@ public class MainActivity extends Activity {
         String[] names = {"Trade License (TLR)", "Mutation Report", "Layout Report", "House Tax Assessment",
                 "Building Permission", "EPMIS Report", "House Tax Assessee Details", "Jalasiri Works Entry"};
         panel.setPadding(dp(7), dp(4), dp(7), dp(12));
-        for (int i = 0; i < sections.length; i += 2) {
-            LinearLayout row = new LinearLayout(this);
-            row.setBaselineAligned(false);
-            for (int j = i; j < i + 2; j++) {
-                MenuSection section = sections[j];
-                LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, -1, 1);
-                cell.setMargins(dp(3), dp(3), dp(3), dp(3));
-                row.addView(design.tile(names[j], icons[j], () -> showMenu(section)), cell);
-            }
-            panel.addView(row);
+        for (int i = 0; i < sections.length; i++) {
+            MenuSection section = sections[i];
+            addActionTile(panel, names[i], icons[i], () -> showMenu(section));
         }
     }
 
@@ -1643,11 +1617,13 @@ public class MainActivity extends Activity {
         CheckBox excel = new CheckBox(this);
         excel.setText(ERROR_EXCEL);
         excel.setChecked(prefs.getBoolean("error_report_excel", selectedSource != SOURCE_FIRESTORE));
-        panel.addView(excel);
+        new ReportMenuDesign(this, darkTheme).cardSurface(excel);
+        new ReportMenuDesign(this, darkTheme).addTile(panel, excel);
         CheckBox firestore = new CheckBox(this);
         firestore.setText(ERROR_FIRESTORE);
         firestore.setChecked(prefs.getBoolean("error_report_firestore", selectedSource != SOURCE_EXCEL));
-        panel.addView(firestore);
+        new ReportMenuDesign(this, darkTheme).cardSurface(firestore);
+        new ReportMenuDesign(this, darkTheme).addTile(panel, firestore);
         if (!books.isEmpty()) addMenuItem(panel, "Set Excel Demand Types",
                 () -> configureExcelDemandTypes(() -> showMenu(MenuSection.ERROR_REPORT)));
 
@@ -2021,7 +1997,7 @@ public class MainActivity extends Activity {
         LinearLayout category = new LinearLayout(this);
         category.setOrientation(LinearLayout.VERTICAL);
         category.setPadding(dp(10), dp(10), dp(10), dp(10));
-        category.setBackground(menuBoxBackground());
+        new ReportMenuDesign(this, darkTheme).cardSurface(category);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = dp(8);
         panel.addView(category, params);
@@ -2031,7 +2007,6 @@ public class MainActivity extends Activity {
 
     private void addPendingErrorReport(LinearLayout panel, String title) {
         TextView tile = addMenuItem(panel, title, () -> {});
-        styleMenuBox(tile);
         tile.setEnabled(false);
     }
 
@@ -2060,46 +2035,11 @@ public class MainActivity extends Activity {
     }
 
     private void addReportLink(LinearLayout panel, String caption, ReportData report, Runnable back) {
-        styleMenuBox(addMenuItem(panel, caption, () -> showReportData(report, back)));
+        addMenuItem(panel, caption, () -> showReportData(report, back));
     }
 
     private LinearLayout openReportPage(String title, Runnable back) {
         return openReportPage(title, back, true);
-    }
-
-    private void addGreenHeader(LinearLayout toolbar, String title) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(18), dp(13), dp(18), dp(11));
-        card.setBackground(new GreenHeaderBackground(getResources().getDisplayMetrics().density, darkTheme));
-
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView icon = new ImageView(this);
-        icon.setImageResource(android.R.drawable.ic_menu_agenda);
-        icon.setColorFilter(0xffefe6c7);
-        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        row.addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
-
-        TextView heading = label(title, 20, 0xfffff6df, true);
-        heading.setTextColor(0xfffff6df);
-        heading.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD));
-        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
-        LinearLayout.LayoutParams text = new LinearLayout.LayoutParams(0, -2, 1);
-        text.setMarginStart(dp(10));
-        row.addView(heading, text);
-        card.addView(row);
-
-        View underline = new View(this);
-        underline.setBackground(shape(0xffd5b15f, dp(2), 0));
-        LinearLayout.LayoutParams rule = new LinearLayout.LayoutParams(dp(40), dp(3));
-        rule.topMargin = dp(7);
-        rule.setMarginStart(dp(32));
-        card.addView(underline, rule);
-
-        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(0, -2, 1);
-        layout.setMarginStart(dp(10));
-        toolbar.addView(card, layout);
     }
 
     private int panchayatHeadingColor() {
@@ -2119,26 +2059,10 @@ public class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(uiFill(0xfff8f9fa));
         applySafeWindowInsets(page, 0, 4, 8);
-        LinearLayout heading = new LinearLayout(this);
-        heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(8));
-        TextView goBack = label("‹", 34, 0xff194b34, true);
-        goBack.setContentDescription("Back");
-        goBack.setGravity(Gravity.CENTER);
-        heading.addView(goBack, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        goBack.setOnClickListener(v -> onBackPressed());
         boolean labour = panchayatReport && "Labour Attendance".equals(title);
-        if (labour) {
-            ReportMenuDesign design = new ReportMenuDesign(this, darkTheme);
-            page.setBackgroundColor(design.pageColor(true));
-            page.addView(design.header(title, reportPlace(), true, this::onBackPressed));
-        } else if (panchayatReport) {
-            addGreenHeader(heading, title);
-        } else {
-            TextView headingTitle = label(title, 19, 0xff194b34, true);
-            heading.addView(headingTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        }
-        if (!labour) page.addView(heading);
+        ReportMenuDesign design = new ReportMenuDesign(this, darkTheme);
+        page.setBackgroundColor(design.pageColor(false));
+        page.addView(design.header(title, reportPlace(), labour, this::onBackPressed));
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(14), dp(8), dp(14), dp(14));
@@ -2272,6 +2196,7 @@ public class MainActivity extends Activity {
         theme.setShowText(true);
         theme.setChecked(darkTheme);
         theme.setPadding(dp(10), dp(12), dp(10), dp(12));
+        new ReportMenuDesign(this, darkTheme).cardSurface(theme);
         panel.addView(theme);
         theme.setOnCheckedChangeListener((button, enabled) -> {
             getSharedPreferences(APPEARANCE, MODE_PRIVATE).edit().putBoolean("dark", enabled).apply();
@@ -2283,11 +2208,6 @@ public class MainActivity extends Activity {
             addMenuItem(panel, "Enable Update Notifications", () ->
                     requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 4201));
         }
-    }
-
-    private void styleMenuBox(TextView label) {
-        label.setTextColor(darkTheme ? mixColor(DEFAULT_APP_COLOR, Color.WHITE, .75f) : contrastAccent());
-        label.setBackground(menuBoxBackground());
     }
 
     private GradientDrawable menuBoxBackground() {
@@ -2344,25 +2264,19 @@ public class MainActivity extends Activity {
     }
 
     private void addMenuTile(LinearLayout panel, MenuSection section) {
-        LinearLayout tile = new LinearLayout(this);
-        tile.setGravity(Gravity.CENTER_VERTICAL);
-        tile.setMinimumHeight(dp(64));
-        tile.setPadding(dp(16), dp(12), dp(16), dp(12));
-        tile.setBackground(menuBoxBackground());
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(9);
-        panel.addView(tile, params);
-
-        TextView title = label(section.title, 16, Color.rgb(25, 75, 52), true);
-        title.setTextColor(section.usesPanchayatReportStyle() ? panchayatHeadingColor()
-                : darkTheme ? mixColor(DEFAULT_APP_COLOR, Color.WHITE, .75f) : contrastAccent());
-        tile.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView arrow = label("›", 25, Color.rgb(87, 119, 100), false);
-        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        tile.addView(arrow);
-        tile.setContentDescription(section.title);
-        tile.setFocusable(true);
-        tile.setOnClickListener(v -> showMenu(section));
+        int icon;
+        switch (section) {
+            case DATA_SOURCE: icon = android.R.drawable.ic_menu_agenda; break;
+            case FIRESTORE_DEMAND: icon = android.R.drawable.ic_menu_upload; break;
+            case REPORTS: icon = R.drawable.report_epmis; break;
+            case EXCEL_FILES: icon = R.drawable.report_layout; break;
+            case FIREBASE: icon = android.R.drawable.ic_popup_sync; break;
+            case ERROR_REPORT: icon = android.R.drawable.ic_dialog_alert; break;
+            case EPANCHAYAT_REPORTS: icon = R.drawable.report_building; break;
+            case LABOUR_ATTENDANCE: icon = R.drawable.report_person; break;
+            default: icon = android.R.drawable.ic_menu_preferences;
+        }
+        addActionTile(panel, section.title, icon, () -> showMenu(section));
     }
 
     private void addDataSourceMenu(LinearLayout panel) {
@@ -2378,8 +2292,8 @@ public class MainActivity extends Activity {
     }
 
     private void addReportsMenu(LinearLayout panel) {
-        addMenuItem(panel, "▤  Paid List", () -> showDemandReport(true));
-        addMenuItem(panel, "▤  Unpaid List", () -> showDemandReport(false));
+        addMenuItem(panel, "Paid List", () -> showDemandReport(true));
+        addMenuItem(panel, "Unpaid List", () -> showDemandReport(false));
     }
 
     private void addExcelFilesMenu(LinearLayout panel) {
@@ -2448,7 +2362,12 @@ public class MainActivity extends Activity {
         TextView cloudAccount = label(firebaseAuth != null && firebaseAuth.getCurrentUser() != null
                 ? "Firebase ఖాతా: " + firebaseAuth.getCurrentUser().getEmail() + " · Sign out"
                 : "Firebase ఖాతాతో Sign in", 14, Color.rgb(48, 81, 65), true);
-        cloudAccount.setPadding(dp(8), dp(10), dp(8), dp(8)); panel.addView(cloudAccount);
+        ReportMenuDesign design = new ReportMenuDesign(this, darkTheme);
+        cloudAccount.setGravity(Gravity.CENTER);
+        cloudAccount.setMinimumHeight(dp(96));
+        cloudAccount.setPadding(dp(8), dp(10), dp(8), dp(8));
+        design.cardSurface(cloudAccount);
+        design.addTile(panel, cloudAccount);
         cloudAccount.setOnClickListener(v -> {
             returnToMainScreen();
             if (firebaseAuth != null && firebaseAuth.getCurrentUser() != null) {
@@ -4403,49 +4322,11 @@ public class MainActivity extends Activity {
     }
 
     private void showDemandReport(boolean paidReport) {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(uiFill(Color.rgb(248,249,250)));
-        applySafeWindowInsets(page,0,4,8);
-        LinearLayout toolbar = new LinearLayout(this);
-        toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(12));
-        TextView back = label("‹",34,Color.rgb(35,45,42),true);
-        back.setGravity(Gravity.CENTER);
-        back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
-        toolbar.addView(back,new LinearLayout.LayoutParams(dp(46),dp(46)));
-        TextView title = label(paidReport ? "Paid List Report" : "Unpaid List Report",19,Color.rgb(25,75,52),true);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0,-2,1);
-        titleParams.leftMargin=dp(12);
-        toolbar.addView(title,titleParams);
-        page.addView(toolbar);
-        back.setOnClickListener(v -> returnToMainScreen());
-
-        TextView prompt = label("రిపోర్ట్ కోసం డిమాండ్ రకాన్ని ఎంచుకోండి",15,Color.rgb(82,98,88),false);
-        prompt.setPadding(dp(20),dp(14),dp(20),dp(12));
-        page.addView(prompt);
-
-        TextView online = createDemandReportSourceOption("Online Demand", "ఆన్‌లైన్ రికార్డుల రిపోర్ట్");
-        LinearLayout.LayoutParams optionParams = new LinearLayout.LayoutParams(-1,-2);
-        optionParams.setMargins(dp(16),dp(5),dp(16),dp(9));
-        page.addView(online,optionParams);
-        online.setOnClickListener(v -> loadFirestoreDemandReport(paidReport,"Online"));
-
-        TextView offline = createDemandReportSourceOption("Offline Demand", "ఆఫ్‌లైన్ రికార్డుల రిపోర్ట్");
-        LinearLayout.LayoutParams offlineParams = new LinearLayout.LayoutParams(-1,-2);
-        offlineParams.setMargins(dp(16),dp(5),dp(16),dp(9));
-        page.addView(offline,offlineParams);
-        offline.setOnClickListener(v -> loadFirestoreDemandReport(paidReport,"Offline"));
-        showFullScreenPage(page,null);
-    }
-
-    private TextView createDemandReportSourceOption(String title, String subtitle) {
-        TextView option = label(title + "\n" + subtitle,16,Color.rgb(35,65,48),true);
-        option.setPadding(dp(18),dp(17),dp(18),dp(17));
-        option.setBackground(shape(Color.WHITE,dp(14),Color.rgb(215,230,219)));
-        option.setClickable(true);
-        option.setFocusable(true);
-        return option;
+        LinearLayout panel = openReportPage(paidReport ? "Paid List Report" : "Unpaid List Report",
+                () -> showMenu(MenuSection.REPORTS));
+        panel.addView(label("రిపోర్ట్ కోసం డిమాండ్ రకాన్ని ఎంచుకోండి", 15, 0xff526258, false));
+        addMenuItem(panel, "Online Demand", () -> loadFirestoreDemandReport(paidReport, "Online"));
+        addMenuItem(panel, "Offline Demand", () -> loadFirestoreDemandReport(paidReport, "Offline"));
     }
 
     private final android.util.LruCache<List<Object>, PreparedDemandReport> preparedDemandReports =

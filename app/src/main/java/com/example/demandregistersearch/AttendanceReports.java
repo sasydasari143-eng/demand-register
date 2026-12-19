@@ -84,13 +84,11 @@ final class AttendanceReports extends LinearLayout {
         levels.addView(design.attendanceBand("Labour Daily Attendance"));
         for (int i = 0; i < TITLES.length; i++) {
             final int index = i;
-            LayoutParams params = new LayoutParams(-1, -2);
-            params.topMargin = design.dp(9);
-            levels.addView(design.area(TITLES[i], areas[i], () -> {
+            design.addTile(levels, design.area(TITLES[i], areas[i], () -> {
                 levels.setVisibility(GONE);
                 detail.setVisibility(VISIBLE);
                 selectReport(index);
-            }), params);
+            }));
         }
         addView(levels);
         detail.setOrientation(VERTICAL);

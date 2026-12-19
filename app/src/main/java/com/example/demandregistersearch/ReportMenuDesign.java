@@ -83,24 +83,45 @@ final class ReportMenuDesign {
         return frame;
     }
 
-    private void action(LinearLayout card, int fill, int stroke, String description, Runnable open) {
-        card.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33488ac9), rounded(fill, stroke, 13), null));
-        card.setContentDescription(description);
-        card.setFocusable(true);
-        card.setOnClickListener(v -> open.run());
+    private static final class TileRow extends LinearLayout {
+        TileRow(Context context) {
+            super(context);
+            setWeightSum(2);
+            setBaselineAligned(false);
+        }
     }
 
-    LinearLayout tile(String title, int drawable, Runnable open) {
-        LinearLayout card = new LinearLayout(context);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setGravity(Gravity.CENTER);
-        card.setPadding(dp(5), dp(7), dp(5), dp(7));
-        card.setMinimumHeight(dp(96));
-        action(card, dark ? 0xff38291f : 0xfffff5df, dark ? 0xffd89865 : 0xffa04620, title, open);
-        card.addView(icon(drawable, dark ? 0xffffb480 : 0xff9b3d19),new LinearLayout.LayoutParams(dp(34),dp(34)));
-        TextView label = text(title, 16, dark ? 0xfffff4e8 : 0xff221c17, true);
-        label.setPadding(0, dp(3), 0, 0);
-        card.addView(label);
+    void addTile(LinearLayout panel, View tile) {
+        View last = panel.getChildAt(panel.getChildCount() - 1);
+        TileRow row;
+        if (last instanceof TileRow && ((TileRow) last).getChildCount() == 1) {
+            row = (TileRow) last;
+        } else {
+            row = new TileRow(context);
+            panel.addView(row);
+        }
+        LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, -1, 1);
+        cell.setMargins(dp(3), dp(3), dp(3), dp(3));
+        row.addView(tile, cell);
+    }
+
+    void cardSurface(View view) {
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33488ac9),
+                rounded(dark ? 0xff38291f : 0xfffff5df, dark ? 0xffd89865 : 0xffa04620, 13), null));
+    }
+
+    TextView tile(String title, int drawable, Runnable open) {
+        TextView card = text(title, 16, dark ? 0xfffff4e8 : 0xff221c17, true);
+        card.setPadding(dp(6), dp(9), dp(6), dp(9));
+        card.setMinHeight(dp(96));
+        android.graphics.drawable.Drawable glyph = context.getDrawable(drawable).mutate();
+        glyph.setTint(dark ? 0xffffb480 : 0xff9b3d19);
+        glyph.setBounds(0, 0, dp(34), dp(34));
+        card.setCompoundDrawables(null, glyph, null, null);
+        card.setCompoundDrawablePadding(dp(3));
+        cardSurface(card);
+        card.setFocusable(true);
+        card.setOnClickListener(v -> open.run());
         return card;
     }
 
@@ -112,24 +133,19 @@ final class ReportMenuDesign {
     }
 
     View area(String title, String place, Runnable open) {
-        LinearLayout row = new LinearLayout(context);
-        row.setPadding(dp(12), dp(10), dp(12), dp(10));
-        row.setMinimumHeight(dp(68));
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        action(row, dark ? 0xff22334e : 0xfffcfdff, dark ? 0xff506788 : 0xffbbd2f3, title + ", " + place, open);
-        row.addView(icon(R.drawable.report_pin, dark ? 0xffa8cdff : 0xff164da5), new LinearLayout.LayoutParams(dp(31),dp(31)));
-        LinearLayout labels = new LinearLayout(context);
-        labels.setOrientation(LinearLayout.VERTICAL);
-        labels.setPadding(dp(12), 0, dp(4), 0);
-        int ink = dark ? 0xfff1f5ff : 0xff152130;
-        TextView heading = text(title, 19, ink, true);
-        TextView subtitle = text(place, 16, ink, false);
-        heading.setGravity(Gravity.START);
-        subtitle.setGravity(Gravity.START);
-        labels.addView(heading);
-        labels.addView(subtitle);
-        row.addView(labels, new LinearLayout.LayoutParams(0,-2,1));
-        row.addView(text("›",26,dark ? 0xffa8cdff : 0xff1c55ab,true));
-        return row;
+        LinearLayout card = new LinearLayout(context);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER);
+        card.setPadding(dp(6), dp(9), dp(6), dp(9));
+        card.setMinimumHeight(dp(112));
+        cardSurface(card);
+        card.setContentDescription(title + ", " + place);
+        card.setFocusable(true);
+        card.setOnClickListener(v -> open.run());
+        card.addView(icon(R.drawable.report_epmis, dark ? 0xffffb480 : 0xff9b3d19),
+                new LinearLayout.LayoutParams(dp(32), dp(32)));
+        card.addView(text(title, 18, dark ? 0xffa9d1ff : 0xff144bac, true));
+        card.addView(text(place, 16, dark ? 0xfff1f5ff : 0xff152130, true));
+        return card;
     }
 }
