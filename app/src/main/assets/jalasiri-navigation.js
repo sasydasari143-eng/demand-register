@@ -606,7 +606,53 @@
                 && controls.some(el => labels(el).some(name =>
                     ['logout', 'view profile', 'gp monitoring new', 'house tax new', 'epmis'].includes(name)));
             if (signedIn) {
-                emit({ screen: 'hub_ready' });
+                const modules = [];
+                const profileItems = [];
+                const seen = new Set();
+                [...document.querySelectorAll('form')].forEach((form, idx) => {
+                    const btn = form.querySelector('input[type=submit], input[type=Submit], button[type=submit], button, input[type=button]');
+                    const label = btn ? cleanText(btn.value || btn.textContent || btn.getAttribute('aria-label') || btn.title) : '';
+                    const action = form.getAttribute('action') || '';
+                    if (!label) return;
+                    const norm = normalize(label);
+                    let absAction = '';
+                    try { absAction = action ? new URL(action, location.href).href : ''; } catch (e) {}
+                    if (norm === 'view profile' || norm === 'change password' || norm === 'logout') {
+                        if (!seen.has('p:' + norm)) {
+                            seen.add('p:' + norm);
+                            profileItems.push({ label, formIndex: idx, action: absAction, isLogout: norm === 'logout' });
+                        }
+                        return;
+                    }
+                    if (norm === 'gram panchayat' || norm === 'mandal praja parishad' || norm === 'zilla praja parishad'
+                        || norm === 'generate otp to login' || norm === 'login' || norm === 'verify otp') return;
+                    if (/^\d{4}-\d{4}$/.test(norm) && /grantdoc/i.test(action)) {
+                        if (!seen.has('grant releases')) {
+                            seen.add('grant releases');
+                            modules.push({ label: 'Grant Releases', badge: label, key: 'grant_releases', formIndex: idx, action: absAction, needsSecondLogin: false });
+                        }
+                        return;
+                    }
+                    if (seen.has(norm)) return;
+                    seen.add(norm);
+                    const needsSecondLogin = /epdept|epexpenditure|gpmwebnew/i.test(absAction)
+                        || norm === 'house tax new' || norm === 'egramswaraj' || norm === 'gp monitoring new';
+                    const badge = needsSecondLogin ? '2nd Login' : (norm === 'epmis' ? '18 Reports' : (norm === 'support' ? 'Tickets' : 'Direct'));
+                    modules.push({ label, badge, key: norm.replace(/[^a-z0-9]+/g, '_'), formIndex: idx, action: absAction, needsSecondLogin });
+                });
+                let officeInfo = '';
+                const candidates = [...document.querySelectorAll('div, span, td, p')]
+                    .filter(el => el.children.length <= 2 && visible(el))
+                    .map(el => cleanText(el.textContent))
+                    .filter(t => /gram panchayat|mandal|district/i.test(t) && t.length > 8 && t.length < 150);
+                if (candidates.length > 0) {
+                    officeInfo = candidates[0].replace(/User Name\s*:\s*\S+/i, '').replace(/\|\s*\|/g, '|').trim();
+                }
+                emit({
+                    screen: 'hub_ready',
+                    url: location.href,
+                    hubPayload: JSON.stringify({ screen: 'hub_home', officeInfo, modules, profileItems, url: location.href })
+                });
             } else {
                 if (clickOnce('login', v => v === 'department login', controls)) scheduleEmit(350);
                 emit({ screen: 'connecting', step: 'opening_login', label: 'Connecting to Telangana ePanchayat...' });

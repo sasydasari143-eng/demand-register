@@ -146,16 +146,31 @@ final class JalasiriPortal extends FrameLayout {
         }
     };
 
+    interface HubHandoffListener {
+        void onHubReady(WebView authenticatedWeb, String hubJson);
+    }
+
     private final Runnable openHub;
+    private final HubHandoffListener hubHandoff;
     private boolean handingOff;
+    private boolean handedOffWeb;
 
     JalasiriPortal(Context context, boolean dark, Runnable backAction) {
-        this(context, dark, backAction, null);
+        this(context, dark, backAction, null, null);
     }
 
     JalasiriPortal(Context context, boolean dark, Runnable backAction, Runnable openHub) {
+        this(context, dark, backAction, openHub, null);
+    }
+
+    JalasiriPortal(Context context, boolean dark, Runnable backAction, HubHandoffListener hubHandoff) {
+        this(context, dark, backAction, hubHandoff == null ? null : () -> hubHandoff.onHubReady(null, ""), hubHandoff);
+    }
+
+    private JalasiriPortal(Context context, boolean dark, Runnable backAction, Runnable openHub, HubHandoffListener hubHandoff) {
         super(context);
         this.openHub = openHub;
+        this.hubHandoff = hubHandoff;
         this.dark = dark;
         this.backAction = backAction;
         this.navigationScript = readScript(context);
@@ -503,7 +518,12 @@ final class JalasiriPortal extends FrameLayout {
                     if (openHub != null && !handingOff && TlrRoute.official(activeWebView().getUrl())) {
                         handingOff = true;
                         PortalSession.markPrimaryLoggedIn(getContext(), "epanchayat");
-                        openHub.run();
+                        if (hubHandoff != null) {
+                            WebView liveWeb = detachActiveWebForHandoff();
+                            hubHandoff.onHubReady(liveWeb, state.optString("hubPayload", ""));
+                        } else {
+                            openHub.run();
+                        }
                     }
                     break;
                 case "dept_login":
@@ -1879,6 +1899,18 @@ final class JalasiriPortal extends FrameLayout {
         }
     }
 
+    private WebView detachActiveWebForHandoff() {
+        WebView target = activeWebView();
+        if (target == null) return null;
+        handedOffWeb = (target == portal);
+        target.removeJavascriptInterface("JalasiriBridge");
+        if (target.getParent() instanceof ViewGroup) {
+            ((ViewGroup) target.getParent()).removeView(target);
+        }
+        if (target == popup) popup = null;
+        return target;
+    }
+
     @Override protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         disposed = true;
@@ -1887,7 +1919,9 @@ final class JalasiriPortal extends FrameLayout {
             disposeWebView(popup);
             popup = null;
         }
-        disposeWebView(portal);
+        if (!handedOffWeb) {
+            disposeWebView(portal);
+        }
     }
 
     private static void disposeWebView(WebView web) {

@@ -141,6 +141,11 @@ final class EpanchayatHub extends FrameLayout {
     };
 
     EpanchayatHub(Context context, boolean dark, Runnable backAction, Runnable openJalasiriAction, Runnable restartLogin) {
+        this(context, dark, backAction, openJalasiriAction, restartLogin, null, "");
+    }
+
+    EpanchayatHub(Context context, boolean dark, Runnable backAction, Runnable openJalasiriAction,
+                  Runnable restartLogin, WebView handedOffWeb, String initialHubJson) {
         super(context);
         this.dark = dark;
         this.backAction = backAction;
@@ -149,7 +154,11 @@ final class EpanchayatHub extends FrameLayout {
         this.bridgeScript = readAsset(context, "epanchayat-hub.js");
         PortalSession.init(context);
 
-        web = createWebView();
+        if (handedOffWeb != null) {
+            web = configureWebView(handedOffWeb);
+        } else {
+            web = createWebView();
+        }
         addView(web, new LayoutParams(-1, -1));
 
         nativeRoot = new LinearLayout(context);
@@ -217,11 +226,37 @@ final class EpanchayatHub extends FrameLayout {
 
         addView(nativeRoot, new FrameLayout.LayoutParams(-1, -1));
 
-        renderConnecting(PortalSession.isPrimaryLoggedIn()
-                ? "Resuming your ePanchayat session..."
-                : "Connecting to Telangana ePanchayat...");
-        mainHandler.postDelayed(loadTimeout, 25000);
-        web.loadUrl(PortalSession.initialHubUrl());
+        boolean renderedInitial = false;
+        if (initialHubJson != null && !initialHubJson.trim().isEmpty()) {
+            try {
+                JSONObject initial = new JSONObject(initialHubJson);
+                JSONArray mods = initial.optJSONArray("modules");
+                if (mods != null && mods.length() > 0) {
+                    onHubHome(initial);
+                    renderedInitial = true;
+                }
+            } catch (Exception ignored) {}
+        }
+        if (!renderedInitial) {
+            renderConnecting(PortalSession.isPrimaryLoggedIn()
+                    ? "Resuming your ePanchayat session..."
+                    : "Connecting to Telangana ePanchayat...");
+            mainHandler.postDelayed(loadTimeout, 25000);
+        }
+
+        if (handedOffWeb != null) {
+            if (!bridgeScript.isEmpty()) {
+                web.evaluateJavascript(bridgeScript, null);
+                mainHandler.postDelayed(() -> {
+                    if (!disposed) web.evaluateJavascript("if(window.epHubEmitNow){window.epHubEmitNow();}", null);
+                }, 250);
+                mainHandler.postDelayed(() -> {
+                    if (!disposed) web.evaluateJavascript("if(window.epHubEmitNow){window.epHubEmitNow();}", null);
+                }, 900);
+            }
+        } else {
+            web.loadUrl(PortalSession.initialHubUrl());
+        }
     }
 
     private void confirmHubLogout() {
@@ -369,7 +404,10 @@ final class EpanchayatHub extends FrameLayout {
     }
 
     private WebView createWebView() {
-        WebView w = new WebView(getContext());
+        return configureWebView(new WebView(getContext()));
+    }
+
+    private WebView configureWebView(WebView w) {
         PortalSession.configureCookies(w);
         w.getSettings().setJavaScriptEnabled(true);
         w.getSettings().setDomStorageEnabled(true);
@@ -381,6 +419,7 @@ final class EpanchayatHub extends FrameLayout {
         w.getSettings().setDisplayZoomControls(false);
         w.getSettings().setSupportMultipleWindows(true);
         w.getSettings().setJavaScriptCanOpenWindowsAutomatically(true);
+        w.removeJavascriptInterface("EpanchayatHubBridge");
         w.addJavascriptInterface(new Bridge(), "EpanchayatHubBridge");
         w.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -396,7 +435,12 @@ final class EpanchayatHub extends FrameLayout {
 
             @Override public void onPageFinished(WebView view, String url) {
                 if (disposed || !JalasiriRoute.allowed(url)) return;
-                if (!bridgeScript.isEmpty()) view.evaluateJavascript(bridgeScript, null);
+                if (!bridgeScript.isEmpty()) {
+                    view.evaluateJavascript(bridgeScript, null);
+                    mainHandler.postDelayed(() -> {
+                        if (!disposed) view.evaluateJavascript("if(window.epHubEmitNow){window.epHubEmitNow();}", null);
+                    }, 350);
+                }
             }
 
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -531,7 +575,11 @@ final class EpanchayatHub extends FrameLayout {
                     }
                     break;
             }
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            if (!webVisible && !"hub_home".equals(activeScreen)) {
+                renderError("Unable to display this portal screen. Tap Retry or Open Web.");
+            }
+        }
     }
 
     // ---- Screen 1A: Department Login ----
@@ -755,6 +803,10 @@ final class EpanchayatHub extends FrameLayout {
         }
 
         JSONArray mods = s.optJSONArray("modules");
+        if (mods == null || mods.length() == 0) {
+            renderError("ePanchayat modules did not finish loading. Tap Retry or Open Web to view the live portal.");
+            return;
+        }
         if (mods != null) {
             int directCount = 0;
             int secondCount = 0;
@@ -878,7 +930,12 @@ final class EpanchayatHub extends FrameLayout {
         title.setMaxLines(2);
         tile.addView(title);
 
-        tile.setOnClickListener(v -> triggerForm(formIdx));
+        String actionUrl = EpanchayatNavHelper.resolveSafeUrl(currentMenuUrl.isEmpty() ? HOME_URL : currentMenuUrl,
+                m.optString("action", ""));
+        tile.setOnClickListener(v -> {
+            if (formIdx >= 0) triggerForm(formIdx);
+            else if (!actionUrl.isEmpty()) openLeafPage(label, actionUrl);
+        });
         return tile;
     }
 
@@ -1664,6 +1721,11 @@ final class EpanchayatHub extends FrameLayout {
         TextView tv = h2(message);
         tv.setGravity(Gravity.CENTER);
         card.addView(tv);
+        TextView openWebBtn = stripButton("Open Web View", v -> toggleWeb(true));
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(-2, -2);
+        wp.topMargin = dp(16);
+        wp.gravity = Gravity.CENTER_HORIZONTAL;
+        card.addView(openWebBtn, wp);
     }
 
     private void renderError(String message) {
@@ -1682,9 +1744,14 @@ final class EpanchayatHub extends FrameLayout {
             activeScreen = "";
             renderConnecting("Connecting to Telangana ePanchayat...");
             mainHandler.postDelayed(loadTimeout, 25000);
-            web.loadUrl(START_URL);
+            web.loadUrl(PortalSession.initialHubUrl());
         });
         card.addView(retry, new LinearLayout.LayoutParams(-1, dp(46)));
+        TextView openWebBtn = stripButton("Open Web View", v -> toggleWeb(true));
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(-2, -2);
+        wp.topMargin = dp(12);
+        wp.gravity = Gravity.CENTER_HORIZONTAL;
+        card.addView(openWebBtn, wp);
     }
 
     // ---- Sliding Tabs Helper ----

@@ -146,8 +146,9 @@
             );
         }
         if (otpInputs.length === 0) {
+            const modal = document.getElementById('myModal');
             const submit1 = document.getElementById('submit1');
-            if (submit1 && !visible(submit1) && candidateInputs.length > 0) {
+            if (modal && visible(modal) && submit1 && !visible(submit1) && candidateInputs.length > 0) {
                 otpInputs = [candidateInputs[0]];
             } else {
                 return null;
@@ -217,6 +218,8 @@
         };
     }
 
+    let hubConnectingRetries = 0;
+
     // ---- 4. Top-level Hub Dashboard (epanchayat.telangana.gov.in/ihome or /deptLoginVerified) ----
     function detectHubHome() {
         const isEpHost = /epanchayat\.telangana\.gov\.in/i.test(location.hostname);
@@ -232,8 +235,8 @@
 
         const forms = [...document.querySelectorAll('form')];
         forms.forEach((form, idx) => {
-            const btn = form.querySelector('input[type=submit], input[type=Submit], button[type=submit], button');
-            const label = btn ? cleanText(btn.value || btn.textContent) : '';
+            const btn = form.querySelector('input[type=submit], input[type=Submit], button[type=submit], button, input[type=button]');
+            const label = btn ? cleanText(btn.value || btn.textContent || btn.getAttribute('aria-label') || btn.title) : '';
             const action = form.getAttribute('action') || '';
             if (!label) return;
             const norm = normalize(label);
@@ -289,13 +292,42 @@
             });
         });
 
-        // If on /ihome or /deptLoginVerified and waiting for forms to finish rendering, keep connecting (DO NOT fall through to page_view!)
+        // Fallback: capture visible module buttons/links outside <form> if portal markup changed
         if (modules.length === 0) {
-            if (/\/(ihome|deptloginverified)\b/i.test(path)) {
+            const knownNames = [
+                'house tax', 'house tax new', 'egramswaraj', 'pris',
+                'gp monitoring', 'gp monitoring new', 'grant releases',
+                'epmis', 'hrms', 'support'
+            ];
+            document.querySelectorAll('a, button, input[type=submit], input[type=button]').forEach(el => {
+                if (!visible(el)) return;
+                const label = cleanText(el.value || el.textContent);
+                const norm = normalize(label);
+                if (!knownNames.includes(norm) || seen.has(norm)) return;
+                seen.add(norm);
+                const href = toAbsoluteUrl(el.getAttribute('href') || '', location.href);
+                const needsSecondLogin = norm === 'house tax new' || norm === 'egramswaraj' || norm === 'gp monitoring new';
+                modules.push({
+                    label,
+                    badge: needsSecondLogin ? '2nd Login' : (norm === 'epmis' ? '18 Reports' : (norm === 'support' ? 'Tickets' : 'Direct')),
+                    key: norm.replace(/[^a-z0-9]+/g, '_'),
+                    formIndex: -1,
+                    action: href,
+                    needsSecondLogin
+                });
+            });
+        }
+
+        // Wait briefly for forms to render; never hang forever on connecting
+        if (modules.length === 0) {
+            if (/\/(ihome|deptloginverified)\b/i.test(path) && hubConnectingRetries < 4) {
+                hubConnectingRetries++;
+                scheduleEmit(450);
                 return { screen: 'connecting', label: 'Loading ePanchayat modules...' };
             }
             return null;
         }
+        hubConnectingRetries = 0;
 
         let officeInfo = '';
         const candidates = [...document.querySelectorAll('div, span, td, p')]
@@ -969,4 +1001,6 @@
         attributeFilter: ['class', 'style', 'hidden', 'src']
     });
     advance();
+    setTimeout(() => advance(), 250);
+    setTimeout(() => advance(), 900);
 })();

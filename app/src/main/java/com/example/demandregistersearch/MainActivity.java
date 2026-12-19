@@ -1821,6 +1821,10 @@ public class MainActivity extends Activity {
     }
 
     private void openHubEntry(boolean authenticated) {
+        openHubEntry(authenticated, null, "");
+    }
+
+    private void openHubEntry(boolean authenticated, android.webkit.WebView handedOffWeb, String initialHubJson) {
         destroyTlrViews();
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -1830,11 +1834,13 @@ public class MainActivity extends Activity {
         java.util.function.BooleanSupplier back;
         if (authenticated) {
             EpanchayatHub hub = new EpanchayatHub(this, darkTheme, exitHub,
-                    () -> showMenu(MenuSection.JALASIRI), () -> openHubEntry(false));
+                    () -> showMenu(MenuSection.JALASIRI), () -> openHubEntry(false),
+                    handedOffWeb, initialHubJson);
             content = hub;
             back = hub::handleSystemBack;
         } else {
-            JalasiriPortal login = new JalasiriPortal(this, darkTheme, exitHub, () -> openHubEntry(true));
+            JalasiriPortal login = new JalasiriPortal(this, darkTheme, exitHub,
+                    (liveWeb, hubJson) -> openHubEntry(true, liveWeb, hubJson));
             content = login;
             back = login::handleSystemBack;
         }
