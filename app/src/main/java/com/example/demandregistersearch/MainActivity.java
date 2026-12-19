@@ -146,6 +146,7 @@ public class MainActivity extends Activity {
         EPMIS("EPMIS Report"),
         HOUSE_TAX("House Tax Assessee Details"),
         JALASIRI("జలసిరి వర్క్స్ ఎంట్రీ"),
+        EPANCHAYAT_SITE("ePanchayat Site"),
         SETTINGS("Settings");
 
         final String title;
@@ -873,6 +874,26 @@ public class MainActivity extends Activity {
             openHouseTax();
             return;
         }
+        if (section == MenuSection.EPANCHAYAT_SITE) {
+            destroyTlrViews();
+            LinearLayout page = new LinearLayout(this);
+            page.setOrientation(LinearLayout.VERTICAL);
+            applySafeWindowInsets(page, 0, 0, 0);
+            Runnable exitHub = () -> showMenu(MenuSection.EPANCHAYAT_REPORTS);
+            EpanchayatHub hub = new EpanchayatHub(this, darkTheme, exitHub, () -> showMenu(MenuSection.JALASIRI));
+            page.addView(hub, new LinearLayout.LayoutParams(-1, 0, 1));
+            showFullScreenPage(page, null);
+            final Runnable[] handleBack = new Runnable[1];
+            handleBack[0] = () -> {
+                if (hub.handleSystemBack()) {
+                    reportBack = handleBack[0];
+                    return;
+                }
+                exitHub.run();
+            };
+            reportBack = handleBack[0];
+            return;
+        }
         if (section == MenuSection.JALASIRI) {
             destroyTlrViews();
             LinearLayout page = new LinearLayout(this);
@@ -918,7 +939,7 @@ public class MainActivity extends Activity {
             for (MenuSection entry : MenuSection.values()) {
                 if (entry != MenuSection.SETTINGS && entry.service == null
                         && entry != MenuSection.EPMIS && entry != MenuSection.HOUSE_TAX
-                        && entry != MenuSection.JALASIRI) {
+                        && entry != MenuSection.JALASIRI && entry != MenuSection.EPANCHAYAT_SITE) {
                     addMenuTile(panel, entry);
                 }
             }
@@ -1052,6 +1073,7 @@ public class MainActivity extends Activity {
         String[] names = {"Trade License (TLR)", "Mutation Report", "Layout Report", "House Tax Assessment",
                 "Building Permission", "EPMIS Report", "House Tax Assessee Details", "Jalasiri Works Entry"};
         panel.setPadding(dp(7), dp(4), dp(7), dp(12));
+        addActionTile(panel, "ePanchayat Site", R.drawable.report_epmis, () -> showMenu(MenuSection.EPANCHAYAT_SITE));
         for (int i = 0; i < sections.length; i++) {
             MenuSection section = sections[i];
             addActionTile(panel, names[i], icons[i], () -> showMenu(section));
