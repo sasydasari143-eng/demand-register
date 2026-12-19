@@ -491,10 +491,12 @@ final class JalasiriPortal extends FrameLayout {
             }
             switch (screen) {
                 case "dept_login":
+                    PortalSession.resetFlags();
                     logoutBtn.setVisibility(View.GONE);
                     onDeptLoginState(state);
                     break;
                 case "otp":
+                    PortalSession.resetFlags();
                     logoutBtn.setVisibility(View.GONE);
                     onOtpState(state);
                     break;

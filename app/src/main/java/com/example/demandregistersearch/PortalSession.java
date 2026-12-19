@@ -50,6 +50,11 @@ final class PortalSession {
         return primaryLoggedIn ? HOME_URL : START_URL;
     }
 
+    static void resetFlags() {
+        primaryLoggedIn = false;
+        gpmLoggedIn = false;
+    }
+
     static void clear(Runnable afterClear) {
         primaryLoggedIn = false;
         gpmLoggedIn = false;
