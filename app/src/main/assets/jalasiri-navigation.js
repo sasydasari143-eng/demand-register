@@ -578,7 +578,7 @@
     }
 
     function advance() {
-        const progress = detectProgressEntry();
+        const progress = window.epanchayatLoginOnly ? null : detectProgressEntry();
         if (progress) {
             progress.popup = detectVisiblePopup();
             emit(progress);
@@ -595,6 +595,22 @@
         const deptLogin = detectDeptLogin();
         if (deptLogin) {
             emit(deptLogin);
+            return;
+        }
+
+        if (window.epanchayatLoginOnly) {
+            const controls = findVisibleControls();
+            const signedIn = location.origin === 'https://epanchayat.telangana.gov.in'
+                && (/^\/(ihome|deptLoginVerified|login)\/?$/i.test(location.pathname)
+                    || document.querySelector('iframe[name="my-iframe"]'))
+                && controls.some(el => labels(el).some(name =>
+                    ['logout', 'view profile', 'gp monitoring new', 'house tax new', 'epmis'].includes(name)));
+            if (signedIn) {
+                emit({ screen: 'hub_ready' });
+            } else {
+                if (clickOnce('login', v => v === 'department login', controls)) scheduleEmit(350);
+                emit({ screen: 'connecting', step: 'opening_login', label: 'Connecting to Telangana ePanchayat...' });
+            }
             return;
         }
 

@@ -875,23 +875,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (section == MenuSection.EPANCHAYAT_SITE) {
-            destroyTlrViews();
-            LinearLayout page = new LinearLayout(this);
-            page.setOrientation(LinearLayout.VERTICAL);
-            applySafeWindowInsets(page, 0, 0, 0);
-            Runnable exitHub = () -> showMenu(MenuSection.EPANCHAYAT_REPORTS);
-            EpanchayatHub hub = new EpanchayatHub(this, darkTheme, exitHub, () -> showMenu(MenuSection.JALASIRI));
-            page.addView(hub, new LinearLayout.LayoutParams(-1, 0, 1));
-            showFullScreenPage(page, null);
-            final Runnable[] handleBack = new Runnable[1];
-            handleBack[0] = () -> {
-                if (hub.handleSystemBack()) {
-                    reportBack = handleBack[0];
-                    return;
-                }
-                exitHub.run();
-            };
-            reportBack = handleBack[0];
+            openHubEntry(false);
             return;
         }
         if (section == MenuSection.JALASIRI) {
@@ -1833,6 +1817,37 @@ public class MainActivity extends Activity {
     private void landError(TextView status, Throwable failure) {
         Throwable cause = failure.getCause() == null ? failure : failure.getCause();
         status.setText("రేట్లు చూపించలేకపోయాం. రిఫ్రెష్ చేసి మళ్లీ ప్రయత్నించండి.\n" + cause.getMessage());
+    }
+
+    private void openHubEntry(boolean authenticated) {
+        destroyTlrViews();
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        applySafeWindowInsets(page, 0, 0, 0);
+        Runnable exitHub = () -> showMenu(MenuSection.EPANCHAYAT_REPORTS);
+        View content;
+        java.util.function.BooleanSupplier back;
+        if (authenticated) {
+            EpanchayatHub hub = new EpanchayatHub(this, darkTheme, exitHub,
+                    () -> showMenu(MenuSection.JALASIRI), () -> openHubEntry(false));
+            content = hub;
+            back = hub::handleSystemBack;
+        } else {
+            JalasiriPortal login = new JalasiriPortal(this, darkTheme, exitHub, () -> openHubEntry(true));
+            content = login;
+            back = login::handleSystemBack;
+        }
+        page.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        showFullScreenPage(page, null);
+        final Runnable[] handleBack = new Runnable[1];
+        handleBack[0] = () -> {
+            if (back.getAsBoolean()) {
+                reportBack = handleBack[0];
+                return;
+            }
+            exitHub.run();
+        };
+        reportBack = handleBack[0];
     }
 
     private void openLabourAttendance() {

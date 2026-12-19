@@ -66,6 +66,7 @@ final class EpanchayatHub extends FrameLayout {
     private final boolean dark;
     private final Runnable backAction;
     private final Runnable openJalasiriAction;
+    private final Runnable restartLogin;
     private final String bridgeScript;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final WebView web;
@@ -134,11 +135,12 @@ final class EpanchayatHub extends FrameLayout {
         }
     };
 
-    EpanchayatHub(Context context, boolean dark, Runnable backAction, Runnable openJalasiriAction) {
+    EpanchayatHub(Context context, boolean dark, Runnable backAction, Runnable openJalasiriAction, Runnable restartLogin) {
         super(context);
         this.dark = dark;
         this.backAction = backAction;
         this.openJalasiriAction = openJalasiriAction;
+        this.restartLogin = restartLogin;
         this.bridgeScript = readAsset(context, "epanchayat-hub.js");
 
         web = createWebView();
@@ -474,12 +476,9 @@ final class EpanchayatHub extends FrameLayout {
             if (!"connecting".equals(screen)) mainHandler.removeCallbacks(loadTimeout);
             switch (screen) {
                 case "dept_login":
-                    PortalSession.resetFlags();
-                    onDeptLogin(s);
-                    break;
                 case "otp":
                     PortalSession.resetFlags();
-                    onOtp(s);
+                    restartLogin.run();
                     break;
                 case "secondary_login":
                     PortalSession.markPrimaryLoggedIn();

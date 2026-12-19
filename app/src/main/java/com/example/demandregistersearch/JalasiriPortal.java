@@ -146,8 +146,16 @@ final class JalasiriPortal extends FrameLayout {
         }
     };
 
+    private final Runnable openHub;
+    private boolean handingOff;
+
     JalasiriPortal(Context context, boolean dark, Runnable backAction) {
+        this(context, dark, backAction, null);
+    }
+
+    JalasiriPortal(Context context, boolean dark, Runnable backAction, Runnable openHub) {
         super(context);
+        this.openHub = openHub;
         this.dark = dark;
         this.backAction = backAction;
         this.navigationScript = readScript(context);
@@ -231,7 +239,7 @@ final class JalasiriPortal extends FrameLayout {
 
         addView(nativeRoot, new LayoutParams(-1, -1));
 
-        String initialUrl = PortalSession.initialJalasiriUrl();
+        String initialUrl = openHub == null ? PortalSession.initialJalasiriUrl() : PortalSession.initialHubUrl();
         renderConnectingScreen(
                 PortalSession.isGpmLoggedIn() ? "opening_progress"
                         : (PortalSession.isPrimaryLoggedIn() ? "opening_gpm" : "opening_login"),
@@ -452,7 +460,7 @@ final class JalasiriPortal extends FrameLayout {
 
     private void injectBridge(WebView view) {
         if (disposed || navigationScript.isEmpty()) return;
-        view.evaluateJavascript(navigationScript, null);
+        view.evaluateJavascript((openHub == null ? "" : "window.epanchayatLoginOnly=true;") + navigationScript, null);
     }
 
     private void requestBridgeEmit() {
@@ -490,6 +498,13 @@ final class JalasiriPortal extends FrameLayout {
                 mainHandler.removeCallbacks(unknownTimeoutRunnable);
             }
             switch (screen) {
+                case "hub_ready":
+                    if (openHub != null && !handingOff && TlrRoute.official(activeWebView().getUrl())) {
+                        handingOff = true;
+                        PortalSession.markPrimaryLoggedIn();
+                        openHub.run();
+                    }
+                    break;
                 case "dept_login":
                     PortalSession.resetFlags();
                     logoutBtn.setVisibility(View.GONE);
@@ -547,17 +562,19 @@ final class JalasiriPortal extends FrameLayout {
     }
 
     private void updateStepChrome(int stepNumber, String titleText) {
-        stepPill.setText("Step " + stepNumber + " of 3");
-        headerTitle.setText(titleText);
+        int total = openHub == null ? 3 : 2;
+        if (openHub != null) stepNumber = "otp".equals(activeScreen) ? 2 : 1;
+        stepPill.setText("Step " + stepNumber + " of " + total);
+        headerTitle.setText(openHub == null ? titleText : "ePanchayat Site");
         stepDotsRow.removeAllViews();
-        for (int i = 1; i <= 3; i++) {
+        for (int i = 1; i <= total; i++) {
             TextView dot = text(i < stepNumber ? "✓" : String.valueOf(i), 11, Color.WHITE, true);
             dot.setGravity(Gravity.CENTER);
             int bgColor = i < stepNumber ? SUCCESS_GREEN : (i == stepNumber ? OFFICIAL_BLUE : 0xffb8c6db);
             dot.setBackground(rounded(bgColor, 0, 12));
             LinearLayout.LayoutParams dpParams = new LinearLayout.LayoutParams(dp(22), dp(22));
             stepDotsRow.addView(dot, dpParams);
-            if (i < 3) {
+            if (i < total) {
                 View line = new View(getContext());
                 line.setBackgroundColor(i < stepNumber ? SUCCESS_GREEN : 0xffcbd7e8);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(26), dp(2));
@@ -645,7 +662,7 @@ final class JalasiriPortal extends FrameLayout {
             deptSubmitBtn.setOnClickListener(v -> submitDeptLogin());
             card.addView(deptSubmitBtn, new LinearLayout.LayoutParams(-1, dp(50)));
 
-            TextView hint = text("After OTP verification, GP Monitoring New opens automatically.", 12, mutedText(), false);
+            TextView hint = text(openHub == null ? "After OTP verification, GP Monitoring New opens automatically." : "After OTP verification, ePanchayat Site opens automatically.", 12, mutedText(), false);
             hint.setGravity(Gravity.CENTER);
             hint.setPadding(dp(8), dp(14), dp(8), 0);
             bodyContent.addView(hint);
@@ -751,7 +768,7 @@ final class JalasiriPortal extends FrameLayout {
             linksRow.addView(backLogin);
             card.addView(linksRow);
 
-            TextView hint = text("After login, GP Monitoring New opens automatically.", 12, mutedText(), false);
+            TextView hint = text(openHub == null ? "After login, GP Monitoring New opens automatically." : "After OTP verification, ePanchayat Site opens automatically.", 12, mutedText(), false);
             hint.setGravity(Gravity.CENTER);
             hint.setPadding(dp(8), dp(14), dp(8), 0);
             bodyContent.addView(hint);
@@ -815,6 +832,8 @@ final class JalasiriPortal extends FrameLayout {
         connectingTitle.setPadding(0, 0, 0, dp(18));
         card.addView(connectingTitle);
 
+        if (openHub != null) return;
+
         LinearLayout list = new LinearLayout(getContext());
         list.setOrientation(LinearLayout.VERTICAL);
         connectingStep1Icon = addChecklistRow(list, "Department Login Verified");
@@ -852,6 +871,7 @@ final class JalasiriPortal extends FrameLayout {
     private void updateConnectingChecklist(String step, String label) {
         if (connectingTitle == null) return;
         connectingTitle.setText(label);
+        if (openHub != null) return;
         if ("opening_login".equals(step)) {
             updateStepChrome(1, "Jalasiri Works Entry");
             setChecklistIcon(connectingStep1Icon, "active");
