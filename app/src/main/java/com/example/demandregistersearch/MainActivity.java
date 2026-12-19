@@ -874,9 +874,23 @@ public class MainActivity extends Activity {
             return;
         }
         if (section == MenuSection.JALASIRI) {
-            LinearLayout panel = openPanchayatReportPage(MenuSection.JALASIRI.title,
-                    () -> showMenu(MenuSection.EPANCHAYAT_REPORTS));
-            panel.addView(new JalasiriPortal(this), new LinearLayout.LayoutParams(-1, 0, 1));
+            destroyTlrViews();
+            LinearLayout page = new LinearLayout(this);
+            page.setOrientation(LinearLayout.VERTICAL);
+            applySafeWindowInsets(page, 0, 0, 0);
+            Runnable exitJalasiri = () -> showMenu(MenuSection.EPANCHAYAT_REPORTS);
+            JalasiriPortal portal = new JalasiriPortal(this, darkTheme, exitJalasiri);
+            page.addView(portal, new LinearLayout.LayoutParams(-1, 0, 1));
+            showFullScreenPage(page, null);
+            final Runnable[] handleBack = new Runnable[1];
+            handleBack[0] = () -> {
+                if (portal.handleSystemBack()) {
+                    reportBack = handleBack[0];
+                    return;
+                }
+                exitJalasiri.run();
+            };
+            reportBack = handleBack[0];
             return;
         }
         destroyTlrViews();
