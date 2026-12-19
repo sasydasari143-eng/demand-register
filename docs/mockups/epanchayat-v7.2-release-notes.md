@@ -1,6 +1,6 @@
-# Demand Register 7.2 — `ePanchayat Site` పూర్తి నేటివ్ UI, Sliding Tabs & Synced Session
+# Demand Register 2.9 — `ePanchayat Site` పూర్తి నేటివ్ UI, Sliding Tabs & Synced Session
 
-Android version **`7.2` (`versionCode 43`)**.
+Android version **`2.9` (`versionCode 44`)**.
 
 ## ప్రధాన మార్పులు & బగ్ ఫిక్స్‌లు
 

@@ -278,7 +278,7 @@ final class PortalSession {
             conn.setReadTimeout(10000);
             conn.setInstanceFollowRedirects(false);
             conn.setRequestProperty("Cookie", cookieHeader);
-            conn.setRequestProperty("User-Agent", "DemandRegister-Android/7.2");
+            conn.setRequestProperty("User-Agent", "DemandRegister-Android/2.9");
             int code = conn.getResponseCode();
             if (code >= 300 && code < 400) {
                 String loc = conn.getHeaderField("Location");
