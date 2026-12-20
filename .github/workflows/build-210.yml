@@ -1,0 +1,44 @@
+name: Build Demand Register 2.10
+on:
+  push:
+    branches: ['build/verify-2.10']
+permissions:
+  contents: read
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Restore Firebase build configuration from 2.9
+        run: |
+          curl --fail --silent --show-error --location --retry 2 https://github.com/sasydasari143-eng/demand-register/releases/download/v2.9/DemandRegister-2.9-Release.apk --output previous.apk
+          echo 'b1f297f2fa287e541f29d99e314c126b79d3dfc36abd763b3f5156ebd0f38781  previous.apk' | sha256sum --check
+          aapt2_path=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)
+          python .github/firebase-from-apk.py "$aapt2_path" previous.apk app/google-services.json
+      - name: Run unit tests and assemble the release APK
+        run: |
+          sed -i "s|mavenCentral()|maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }; mavenCentral()|g" settings.gradle
+          rm -f gradle/gradle-daemon-jvm.properties
+          bash gradlew --no-daemon testReleaseUnitTest assembleRelease
+      - name: Verify APK identity and tool output
+        run: |
+          bt=$(dirname "$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)")
+          apk=$(find app/build/outputs/apk/release -name '*.apk' -print -quit)
+          "$bt/aapt2" dump badging "$apk" | head -1 > identity.txt
+          grep -F "name='com.example.demandregistersearch' versionCode='45' versionName='2.10'" identity.txt
+          "$bt/apksigner" verify --print-certs previous.apk
+          cp "$bt/lib/apksigner.jar" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: demand-register-2.10-firebase-unsigned
+          path: |
+            app/build/outputs/apk/release/*.apk
+            apksigner.jar
+            identity.txt
+          if-no-files-found: error
