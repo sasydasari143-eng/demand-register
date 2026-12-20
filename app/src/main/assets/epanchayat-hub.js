@@ -21,7 +21,7 @@
     function emit(payload) {
         if (!hasBridge()) return;
         try {
-            window.EpanchayatHubBridge.onState(JSON.stringify(payload));
+            window.EpanchayatHubBridge.onState(JSON.stringify({...payload, navigationId: window.epNavigationId || 0}));
         } catch (ignored) {}
     }
 
@@ -260,11 +260,11 @@
                 return;
             }
             if (/^\d{4}-\d{4}$/.test(norm) && /grantdoc/i.test(action)) {
-                const key = 'grant releases';
+                const key = 'grant:' + norm;
                 if (!seen.has(key)) {
                     seen.add(key);
                     modules.push({
-                        label: 'Grant Releases',
+                        label: cleanText(form.querySelector('legend, h1, h2, h3, h4, .card-title')?.textContent || '') || label,
                         badge: label,
                         key: 'grant_releases',
                         formIndex: idx,
@@ -303,7 +303,8 @@
                 if (!visible(el)) return;
                 const label = cleanText(el.value || el.textContent);
                 const norm = normalize(label);
-                if (!knownNames.includes(norm) || seen.has(norm)) return;
+                const moduleControl = el.closest('[data-module], .module-card, .module-tile');
+                if ((!moduleControl && !knownNames.includes(norm)) || !norm || seen.has(norm)) return;
                 seen.add(norm);
                 const href = toAbsoluteUrl(el.getAttribute('href') || '', location.href);
                 const needsSecondLogin = norm === 'house tax new' || norm === 'egramswaraj' || norm === 'gp monitoring new';
@@ -391,24 +392,51 @@
         return out;
     }
 
+    function portalLabel(control) {
+        const copy = control.cloneNode(true);
+        copy.querySelectorAll('svg, [aria-hidden=true], .caret').forEach(el => el.remove());
+        return cleanText(copy.textContent || '') || cleanText(control.getAttribute('aria-label') || control.title || '');
+    }
+
+    // Keep links under their nearest labelled portal section. Unlabelled links stay at this level.
+    function addPortalLink(items, groups, anchor, label, url) {
+        const sections = [];
+        for (let section = anchor.closest('fieldset, section, .panel, .card'); section;
+             section = section.parentElement?.closest('fieldset, section, .panel, .card')) {
+            sections.unshift(section);
+        }
+        let target = items;
+        for (const section of sections) {
+            const heading = section.querySelector(':scope > legend, :scope > h2, :scope > h3, :scope > h4, :scope > .panel-heading, :scope > .card-header');
+            const title = heading && portalLabel(heading);
+            if (!title || title === label) continue;
+            if (!groups.has(section)) {
+                const folder = {label: title, url: '', children: []};
+                groups.set(section, folder);
+                target.push(folder);
+            }
+            target = groups.get(section).children;
+        }
+        if (!target.some(item => item.url === url && item.label === label))
+            target.push({ label, url, children: [] });
+    }
+
     function parseListMenu(ul, baseHref) {
         if (!ul) return [];
         const items = [];
         const lis = [...ul.children].filter(el => el.tagName && el.tagName.toLowerCase() === 'li');
         for (const li of lis) {
-            const anchor = [...li.children].find(el => {
-                const t = el.tagName && el.tagName.toLowerCase();
-                return t === 'a' || t === 'button';
-            });
+            const anchor = [...li.querySelectorAll('a, button, span, strong, label')].find(el =>
+                el.closest('li') === li && el.matches('a, button'))
+                || [...li.children].find(el => el.matches('span, strong, label'));
             if (!anchor) continue;
-            const span = anchor.querySelector('span');
-            const label = cleanText((span ? span.textContent : anchor.textContent).replace(/\bNEW\b/gi, ''));
+            const label = portalLabel(anchor);
             if (!label || /^(logout|sign out|toggle)$/i.test(label)) continue;
             const rawHref = anchor.getAttribute('href') || '';
             const url = toAbsoluteUrl(rawHref, baseHref);
-            const subUls = [...li.querySelectorAll(':scope > ul, :scope > div > ul')];
+            const subUls = [...li.querySelectorAll('ul')];
             let children = [];
-            for (const sub of subUls) {
+            for (const sub of subUls.filter(u => u.parentElement.closest('ul') === ul && u.closest('li') === li)) {
                 children = children.concat(parseListMenu(sub, baseHref));
             }
             if (children.length > 0 || url) {
@@ -490,24 +518,27 @@
         if (host.includes('epanchayat.telangana.gov.in') && path.includes('/epmis/index')) {
             const tree = parseDTreeFromDoc(document, location.href);
             if (tree.length > 0) {
-                return { screen: 'module_menu', moduleTitle: 'EPMIS Reports', items: tree, url: location.href };
+                return { screen: 'module_menu', moduleTitle: 'EPMIS', items: tree, url: location.href };
             }
         }
 
         // C. Support (/Ticketmaster)
         if (host.includes('epanchayat.telangana.gov.in') && path.includes('/ticketmaster')) {
             const items = [];
-            const seen = new Set();
+            const nav = document.querySelector('aside ul, nav ul, .sidebar ul');
+            const tree = parseListMenu(nav, location.href);
+            items.push(...tree);
+            const groups = new Map();
             document.querySelectorAll('a[href]').forEach(a => {
+                if (tree.length && nav.contains(a)) return;
                 const label = cleanText(a.textContent);
                 const url = toAbsoluteUrl(a.getAttribute('href'), location.href);
-                if (!label || !url || seen.has(label + '|' + url)) return;
+                if (!label || !url) return;
                 if (/logout|ihome/i.test(url)) return;
-                seen.add(label + '|' + url);
-                items.push({ label, url, children: [] });
+                addPortalLink(items, groups, a, label, url);
             });
             if (items.length > 0) {
-                return { screen: 'module_menu', moduleTitle: 'Support & Tickets', items, url: location.href };
+                return { screen: 'module_menu', moduleTitle: 'Support', items, url: location.href };
             }
         }
 
@@ -545,19 +576,14 @@
         if (host.includes('tgprepanchayat.telangana.gov.in') && /\/psperformance\/dynamicreportsmenu/i.test(path)) {
             const ul = document.querySelector('.sidebar-menu, aside ul.nav, .sidebar ul, nav ul');
             const items = parseListMenu(ul, location.href);
-            const reportLinks = [];
+            const groups = new Map();
             document.querySelectorAll('a[href*="Report"], a[href*=".aspx"]').forEach(a => {
                 const label = cleanText(a.textContent);
                 const url = toAbsoluteUrl(a.getAttribute('href'), location.href);
                 if (label && url && !/^logout/i.test(label) && (!ul || !ul.contains(a))) {
-                    if (reportLinks.length < 100 && !reportLinks.some(r => r.label === label)) {
-                        reportLinks.push({ label, url, children: [] });
-                    }
+                    addPortalLink(items, groups, a, label, url);
                 }
             });
-            if (reportLinks.length > 0) {
-                items.push({ label: 'GP Monitoring Reports', url: '', children: reportLinks });
-            }
             if (items.length > 0) {
                 return { screen: 'module_menu', moduleTitle: 'GP Monitoring', items, url: location.href };
             }
@@ -572,195 +598,19 @@
             }
         }
 
+        // Grant releases can open directly to a report, or present a navigation list.
+        if (path.includes('grantdoc')) {
+            const nav = document.querySelector('aside ul, nav ul, .sidebar ul');
+            const items = parseListMenu(nav, location.href);
+            if (items.length) return { screen: 'module_menu', moduleTitle: cleanText(document.title), items, url: location.href };
+        }
         return null;
     }
 
-    // ---- 6. Universal Dynamic Native Page Renderer (for ALL 200+ leaf pages & any future site changes!) ----
-    function resolveLabel(doc, el) {
-        if (!el) return '';
-        if (el.id) {
-            const lbl = doc.querySelector(`label[for="${CSS.escape ? CSS.escape(el.id) : el.id}"]`);
-            if (lbl) { const t = cleanText(lbl.textContent); if (t) return t; }
-        }
-        const parentLbl = el.closest('label');
-        if (parentLbl) {
-            const clone = parentLbl.cloneNode(true);
-            clone.querySelectorAll('input, select, textarea').forEach(n => n.remove());
-            const t = cleanText(clone.textContent);
-            if (t) return t;
-        }
-        const tr = el.closest('tr');
-        if (tr) {
-            const cells = [...tr.querySelectorAll('th, td')];
-            if (cells.length >= 2 && !cells[0].contains(el)) {
-                const t = cleanText(cells[0].textContent);
-                if (t && t.length <= 180) return t;
-            }
-        }
-        let prev = el.previousElementSibling;
-        for (let i = 0; i < 3 && prev; i++) {
-            if (!prev.querySelector('input, select, textarea')) {
-                const t = cleanText(prev.textContent);
-                if (t && t.length <= 140) return t;
-            }
-            prev = prev.previousElementSibling;
-        }
-        return cleanText(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.title || el.name || el.id || 'Field');
-    }
-
-    function extractNativePage() {
+    // Keep the live document intact so portal layout, events and postbacks remain authoritative.
+    function livePage() {
         const doc = getActiveContentDoc();
-        const baseHref = (doc.defaultView && doc.defaultView.location ? doc.defaultView.location.href : location.href);
-        // Never misclassify the public landing/login page as an authenticated native_page
-        const path = (doc.defaultView && doc.defaultView.location ? doc.defaultView.location.pathname : location.pathname).toLowerCase();
-        if (/^\/(cs|logout)?\/?$/.test(path) && /epanchayat\.telangana\.gov\.in/i.test(location.hostname)) {
-            return null;
-        }
-        const root = doc.querySelector('main, #ContentPlaceHolder1_pnlMain, .content-wrapper, .container-fluid, .container') || doc.body;
-        if (!root) return null;
-
-        const hEl = root.querySelector('h1, h2, h3, .card-title, .panel-title, .page-title');
-        const title = (hEl ? cleanText(hEl.textContent) : '') || cleanText(doc.title) || 'Portal Page';
-
-        const alerts = [];
-        root.querySelectorAll('.alert, .text-danger, .text-success, [id*="lblMsg"], [id*="lblMessage"], [id*="lblError"], [role=alert]').forEach(el => {
-            if (!visible(el)) return;
-            const t = cleanText(el.textContent);
-            if (t && t.length < 350 && !alerts.includes(t)) alerts.push(t);
-        });
-
-        // Navigation / sub-page links inside content (rendered as Native Tiles!)
-        const links = [];
-        const seenLinks = new Set();
-        root.querySelectorAll('a[href]').forEach(a => {
-            if (!visible(a) || a.closest('header, nav, .sidebar, #PS_Menu, #sidebar-nav')) return;
-            const lbl = cleanText(a.textContent);
-            const url = toAbsoluteUrl(a.getAttribute('href'), baseHref);
-            if (!lbl || lbl.length > 100 || !url || /^logout/i.test(lbl)) return;
-            const key = lbl + '|' + url;
-            if (seenLinks.has(key) || links.length >= 40) return;
-            seenLinks.add(key);
-            links.push({ label: lbl, url });
-        });
-
-        // Form controls (select, input, textarea, checkbox, radio)
-        const fields = [];
-        const radioGroups = new Map();
-        const captured = new Set();
-        const controls = [...root.querySelectorAll('input, select, textarea')].filter(visible);
-        for (const el of controls) {
-            if (captured.has(el) || el.closest('header, nav, .sidebar, #PS_Menu, #sidebar-nav')) continue;
-            const tag = el.tagName.toLowerCase();
-            const type = (el.type || 'text').toLowerCase();
-            if (tag === 'input' && (type === 'hidden' || type === 'submit' || type === 'button' || type === 'reset' || type === 'image')) continue;
-            const key = el.id || el.name || '';
-            if (!key) continue;
-            captured.add(el);
-            const label = resolveLabel(doc, el);
-            if (tag === 'select') {
-                fields.push({
-                    key, kind: 'select', label, value: el.value || '',
-                    readOnly: !!el.disabled,
-                    hasPostBack: /__doPostBack/i.test(el.getAttribute('onchange') || ''),
-                    options: [...el.options].slice(0, 200).map(o => ({ value: o.value || '', label: cleanText(o.textContent) }))
-                });
-            } else if (tag === 'input' && type === 'checkbox') {
-                fields.push({
-                    key, kind: 'checkbox', label,
-                    checked: !!el.checked, readOnly: !!el.disabled
-                });
-            } else if (tag === 'input' && type === 'radio') {
-                const g = el.name || key;
-                if (!radioGroups.has(g)) {
-                    radioGroups.set(g, { key: g, kind: 'radio', label: g, options: [] });
-                }
-                radioGroups.get(g).options.push({
-                    id: el.id || '', value: el.value || '', label,
-                    checked: !!el.checked, readOnly: !!el.disabled
-                });
-            } else if (tag === 'textarea') {
-                fields.push({
-                    key, kind: 'textarea', label, value: el.value || '',
-                    maxLength: el.maxLength > 0 ? el.maxLength : 500,
-                    readOnly: !!el.readOnly || !!el.disabled
-                });
-            } else {
-                fields.push({
-                    key, kind: 'input',
-                    inputType: (el.inputMode === 'numeric' || type === 'number' || type === 'tel') ? 'number' : type,
-                    label, value: el.value || '',
-                    placeholder: el.placeholder || '',
-                    maxLength: el.maxLength > 0 ? el.maxLength : 120,
-                    readOnly: !!el.readOnly || !!el.disabled
-                });
-            }
-            if (fields.length >= 40) break;
-        }
-        for (const rg of radioGroups.values()) fields.push(rg);
-
-        // Action buttons (Search, Get Report, Submit, Save, Update, etc.)
-        const buttons = [];
-        const allBtns = [...root.querySelectorAll('input[type=submit], input[type=button], button')].filter(visible);
-        allBtns.forEach((b, idx) => {
-            if (b.closest('header, nav, .sidebar, #PS_Menu, #sidebar-nav')) return;
-            const lbl = cleanText(b.value || b.textContent);
-            if (!lbl || lbl.length > 50 || /^(toggle|close|×|x)$/i.test(lbl)) return;
-            buttons.push({
-                index: idx,
-                id: b.id || '',
-                name: b.name || '',
-                label: lbl,
-                disabled: !!b.disabled
-            });
-        });
-
-        // Data tables (rendered as crisp blue-header native Android tables!)
-        const tables = [];
-        root.querySelectorAll('table').forEach(tbl => {
-            if (!visible(tbl) || tables.length >= 3) return;
-            // Skip tiny layout tables used strictly to wrap form inputs
-            if (tbl.querySelector('input[type=text], select') && tbl.rows.length <= 12 && !tbl.querySelector('thead, th')) return;
-            const rows = [];
-            let headers = [];
-            const trs = [...tbl.querySelectorAll('tr')].filter(tr => tr.closest('table') === tbl);
-            if (trs.length < 2) return;
-            trs.slice(0, 60).forEach((tr, rIdx) => {
-                const ths = [...tr.querySelectorAll('th')];
-                const cells = [...tr.querySelectorAll('th, td')].map(c => cleanText(c.textContent));
-                if (cells.length === 0 || cells.every(c => !c)) return;
-                if (headers.length === 0 && (ths.length > 0 || rIdx === 0)) {
-                    headers = cells.slice(0, 12);
-                } else {
-                    rows.push(cells.slice(0, 12));
-                }
-            });
-            if (headers.length > 0 && rows.length > 0) {
-                tables.push({ headers, rows });
-            }
-        });
-
-        // Clean summary paragraphs if no tables/fields
-        const paragraphs = [];
-        if (tables.length === 0 && fields.length === 0 && links.length === 0) {
-            root.querySelectorAll('p, .card-body, h4, h5').forEach(el => {
-                if (!visible(el) || paragraphs.length >= 10) return;
-                const t = cleanText(el.textContent);
-                if (t && t.length > 5 && t.length < 300 && !paragraphs.includes(t)) paragraphs.push(t);
-            });
-        }
-
-        return {
-            screen: 'native_page',
-            title,
-            url: baseHref,
-            alerts,
-            links,
-            fields,
-            buttons: buttons.slice(0, 12),
-            tables,
-            paragraphs,
-            popup: detectVisiblePopup(doc)
-        };
+        return {screen: 'native_page', title: cleanText(doc.title) || 'ePanchayat', url: location.href};
     }
 
     function advance() {
@@ -779,11 +629,11 @@
         if (sec) { emit(sec); return; }
 
         // 4. Hub Home (10 module tiles)
-        const hub = detectHubHome();
+        const hub = window.epLeaf ? null : detectHubHome();
         if (hub) { emit(hub); return; }
 
         // 5. Module Menu Tree (dynamic headers + sub-headers)
-        const menu = detectModuleMenu();
+        const menu = window.epLeaf ? null : detectModuleMenu();
         if (menu) { emit(menu); return; }
 
         // 6. Any unauthenticated landing page (/, /cs, /logout, /login) -> auto-open Department Login modal (matches jalasiri-navigation.js!)
@@ -808,9 +658,7 @@
         }
 
         // 7. Universal Dynamic Native Page Renderer (NO forced fallback to raw WebView!)
-        const nativePage = extractNativePage();
-        if (nativePage) { emit(nativePage); return; }
-        emit({ screen: 'connecting', label: 'Loading portal page...' });
+        emit(livePage());
     }
 
     function findActiveEl(key) {

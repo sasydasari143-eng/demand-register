@@ -627,9 +627,9 @@
                     if (norm === 'gram panchayat' || norm === 'mandal praja parishad' || norm === 'zilla praja parishad'
                         || norm === 'generate otp to login' || norm === 'login' || norm === 'verify otp') return;
                     if (/^\d{4}-\d{4}$/.test(norm) && /grantdoc/i.test(action)) {
-                        if (!seen.has('grant releases')) {
-                            seen.add('grant releases');
-                            modules.push({ label: 'Grant Releases', badge: label, key: 'grant_releases', formIndex: idx, action: absAction, needsSecondLogin: false });
+                        if (!seen.has('grant:' + norm)) {
+                            seen.add('grant:' + norm);
+                            modules.push({ label: cleanText(form.querySelector('legend, h1, h2, h3, h4, .card-title')?.textContent || '') || label, badge: label, key: 'grant_releases', formIndex: idx, action: absAction, needsSecondLogin: false });
                         }
                         return;
                     }
