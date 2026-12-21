@@ -44,25 +44,23 @@ final class GpTaxStandards {
         return result;
     }
 
-    static String match(Map<String,String> options, String name, String code) throws IOException {
+    static String matchArea(Map<String,String> options, String name) throws IOException {
         String id = LandUnitRates.unique(options, name);
-        if (!code.isEmpty() && TlrRoute.same(name, options.get(code))) return code;
-        if (id == null || (!code.isEmpty() && !code.equals(id)))
-            throw new IOException("పోర్టల్‌లో ప్రొఫైల్ వివరాలు సరిపోలలేదు: " + name);
+        if (id == null) throw new IOException("పోర్టల్‌లో ప్రొఫైల్ వివరాలు సరిపోలలేదు: " + name);
         return id;
     }
 
-    JSONObject load(String[] place) throws IOException, JSONException {
+    JSONObject load(String[] place, String saved) throws IOException, JSONException {
         session.newRequest().url(ORIGIN + "/cs").get();
         Document form = session.newRequest().url(FORM).referrer(ORIGIN + "/cs").get();
         Map<String,String> districts = new LinkedHashMap<>();
         for (Element o : form.select("#districtId option[value]"))
             if (!o.val().isEmpty()) districts.put(o.val(), o.text());
-        String district = match(districts, place[0], "");
+        String district = matchArea(districts, place[0]);
         Map<String,String> mandals = options(query("/mandals", "districtName", district), "mandal");
-        String mandal = match(mandals, place[1], "");
+        String mandal = matchArea(mandals, place[1]);
         Map<String,String> villages = options(query("/villages", "districtName", district, "mandalName", mandal), "village");
-        String gp = match(villages, place[2], place[3]);
+        String gp = VillageMatch.resolve(villages, place[2], saved);
         JSONArray rates = query("/propertyTaxStandards", "officeId", gp);
         if (rates.length() == 0) throw new IOException("ఈ GPకి పోర్టల్‌లో ప్రామాణిక రేట్లు అందుబాటులో లేవు.");
         for (int i = 0; i < rates.length(); i++) {

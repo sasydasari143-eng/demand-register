@@ -47,6 +47,7 @@ final class EpmisSource {
     private final String district;
     private final String mandal;
     private final String village;
+    String savedVillage = "";
     private final String lgd;
     private final Result result;
     private final JSONObject reports = new JSONObject();
@@ -162,7 +163,15 @@ final class EpmisSource {
                         finish(null, "The EPMIS page no longer matches the selected mandal and year.");
                         return;
                     }
-                    reports.put("panchayat", selectArea(data, "panchayat", village, lgd));
+                    try {
+                        reports.put("panchayat", selectGp(data, village, savedVillage, lgd));
+                    } catch (VillageMatch.Ambiguous e) {
+                        finish(VillageChoice.report(e), e.getMessage());
+                        return;
+                    } catch (java.io.IOException missing) {
+                        finish(null, missing.getMessage());
+                        return;
+                    }
                     finish(reports, "");
                 }
             } catch (JSONException malformed) {
@@ -195,6 +204,34 @@ final class EpmisSource {
     private static boolean sameParam(Uri first, Uri other, String name) {
         String expected = other.getQueryParameter(name);
         return expected != null && expected.equals(first.getQueryParameter(name));
+    }
+
+    private static JSONObject selectGp(JSONObject data, String village, String saved, String lgd)
+            throws JSONException, java.io.IOException {
+        JSONArray headers = data.getJSONArray("headers"), rows = data.getJSONArray("rows");
+        int name = -1, code = -1;
+        for (int j = 0; j < headers.length(); j++) {
+            String key = TlrRoute.key(headers.getString(j));
+            if ("panchayat".equals(key) || "grampanchayat".equals(key)) name = j;
+            if ("lgdcode".equals(key) || "gplgdcode".equals(key)) code = j;
+        }
+        if (name < 0) throw new JSONException("Panchayat column missing");
+        java.util.Map<String,String> options = new java.util.LinkedHashMap<>();
+        java.util.Map<String,JSONArray> byId = new java.util.HashMap<>();
+        for (int i = 0; i < rows.length(); i++) {
+            JSONArray row = rows.getJSONArray(i);
+            if (row.length() != headers.length()) continue;
+            String label = row.getString(name);
+            String id = code >= 0 ? row.optString(code).trim() : label;
+            if (byId.containsKey(id) && VillageMatch.matches(village, label))
+                throw new JSONException("Duplicate portal row without a distinct GP identifier");
+            options.put(id, label);
+            byId.put(id, row);
+        }
+        String chosen = VillageMatch.resolve(options, village, saved);
+        if (code >= 0 && !lgd.isEmpty() && !chosen.equals(lgd))
+            throw new java.io.IOException("ఎంచుకున్న GP యొక్క LGD కోడ్ ప్రొఫైల్‌తో సరిపోలలేదు.");
+        return new JSONObject().put("headers", headers).put("values", byId.get(chosen));
     }
 
     static JSONObject selectReport(JSONObject data, String village, String lgd) throws JSONException {

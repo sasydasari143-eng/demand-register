@@ -22,7 +22,7 @@ final class AttendanceGpMatch {
         String expected = base(profile);
         if (expected.isEmpty()) return matches;
         for (String name : names) {
-            if (expected.equals(base(name))) matches.add(name);
+            if (expected.equals(base(name)) || VillageMatch.matches(profile, name)) matches.add(name);
         }
         return matches;
     }

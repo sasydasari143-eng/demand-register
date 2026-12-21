@@ -989,6 +989,7 @@ public class MainActivity extends Activity {
             return;
         }
         panel.addView(preloadedHouseTax, new LinearLayout.LayoutParams(-1, 0, 1));
+        preloadedHouseTaxPortal.openSelections();
         preloadedHouseTax = null;
         preloadedHouseTaxPortal = null;
     }
@@ -1551,7 +1552,7 @@ public class MainActivity extends Activity {
         // Initial load from portal matching GP profile
         new Thread(() -> {
             try {
-                HouseTaxCalc.LoadedProfile loaded = client.loadProfile(place);
+                HouseTaxCalc.LoadedProfile loaded = client.loadProfile(place, savedGp("epanchayat", profile));
                 runOnUiThread(() -> {
                     if (screen != currentScreenView || isDestroyed()) return;
                     loadedRef[0] = loaded;
@@ -1561,14 +1562,25 @@ public class MainActivity extends Activity {
                     usageSpinner.setAdapter(taxCalcAdapter("-- యూసేజ్ ఎంచుకోండి --", loaded.usages));
                     bldgSpinner.setAdapter(taxCalcAdapter("-- బిల్డింగ్ క్లాసిఫికేషన్ ఎంచుకోండి --", loaded.classifications));
                     exemptionSpinner.setAdapter(taxCalcAdapter("-- ఎగ్జంప్షన్ ఎంచుకోండి --", loaded.exemptions));
-                    if (loaded.villages.size() == 1) {
-                        villageSpinner.setAdapter(taxCalcAdapter("-- గ్రామం ఎంచుకోండి --", loaded.villages));
-                        villageSpinner.setSelection(1);
-                    } else {
-                        villageSpinner.setAdapter(taxCalcAdapter("-- గ్రామం ఎంచుకోండి --", loaded.villages));
-                        status.setText("ఈ గ్రామ పంచాయతీలో " + loaded.villages.size() + " గ్రామాలు ఉన్నాయి. సరైన గ్రామాన్ని ఎంచుకోండి.");
+                    villageSpinner.setAdapter(taxCalcAdapter("-- గ్రామం ఎంచుకోండి --", loaded.villages));
+                    Map<String,String> villages = new LinkedHashMap<>();
+                    for (HouseTaxCalc.Option v : loaded.villages) villages.put(v.value, v.label);
+                    String revenueScope = "revenue:" + loaded.gpCode;
+                    try {
+                        String selected = VillageMatch.resolve(villages, place[2], savedGp(revenueScope, profile));
+                        villageSpinner.setSelection(new ArrayList<>(villages.keySet()).indexOf(selected) + 1);
+                    } catch (VillageMatch.Ambiguous ambiguous) {
+                        chooseGp(ambiguous.options, revenueScope, profile, this::openHouseTaxCalc);
+                    } catch (java.io.IOException missing) {
+                        status.setText("ఈ GPకి చెందిన రెవెన్యూ గ్రామాన్ని ఎంచుకోండి.");
                     }
                     calcButton.setEnabled(true);
+                });
+            } catch (VillageMatch.Ambiguous e) {
+                runOnUiThread(() -> {
+                    if (screen != currentScreenView || isDestroyed() || !profile.equals(tlrProfile())) return;
+                    status.setText(e.getMessage());
+                    chooseGp(e.options, "epanchayat", profile, this::openHouseTaxCalc);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
@@ -1637,6 +1649,45 @@ public class MainActivity extends Activity {
 
     private static final String GP_TAX_TITLE = "ఇంటి పన్ను ప్రామాణిక రేట్లు / House Value Standards";
 
+    private String gpChoiceKey(String source, String profile) {
+        return "selected_gp:" + source + "|" + profile;
+    }
+
+    String savedGp(String source, String profile) {
+        return prefs.getString(gpChoiceKey(source, profile), "");
+    }
+
+    void chooseGp(Map<String,String> options, String source, String profile, Runnable reload) {
+        List<String> ids = new ArrayList<>(options.keySet());
+        String[] labels = new String[ids.size()];
+        for (int i = 0; i < ids.size(); i++) {
+            String id = ids.get(i);
+            List<String> path = Uri.parse(id).getPathSegments();
+            String detail = id.startsWith("https://") && path.size() > 2 ? path.get(2) : id;
+            labels[i] = options.get(id) + " · " + detail;
+        }
+        new AlertDialog.Builder(this).setTitle("సరైన గ్రామాన్ని ఎంచుకోండి / Select GP")
+                .setItems(labels, (dialog, index) -> {
+                    if (!profile.equals(tlrProfile())) return;
+                    String id = ids.get(index);
+                    prefs.edit().putString(gpChoiceKey(source, profile), VillageMatch.token(id, options.get(id))).apply();
+                    reload.run();
+                }).setNegativeButton("రద్దు / Cancel", null).show();
+    }
+
+    private boolean chooseReportGp(JSONObject report, String source, String profile, Runnable reload) {
+        JSONObject choices = report == null ? null : report.optJSONObject("gpChoices");
+        if (choices == null) return false;
+        Map<String,String> options = new LinkedHashMap<>();
+        Iterator<String> keys = choices.keys();
+        while (keys.hasNext()) {
+            String id = keys.next();
+            options.put(id, choices.optString(id));
+        }
+        chooseGp(options, source, profile, reload);
+        return true;
+    }
+
     private void loadGpTax(boolean refresh, OfficialReportPreload.Result listener) {
         String profile = tlrProfile();
         String[] place = profile.split(Pattern.quote("|"), -1);
@@ -1645,11 +1696,15 @@ public class MainActivity extends Activity {
             return;
         }
         prepareReportProfile(profile);
-        reportPreload.load("GP_TAX_STANDARDS", refresh, callback -> {
+        String saved = savedGp("epanchayat", profile);
+        reportPreload.load("GP_TAX_STANDARDS:" + saved, refresh, callback -> {
             Thread worker = new Thread(() -> {
                 try {
-                    JSONObject report = new GpTaxStandards().load(place);
+                    JSONObject report = new GpTaxStandards().load(place, saved);
                     runOnUiThread(() -> callback.ready(report, ""));
+                } catch (VillageMatch.Ambiguous e) {
+                    JSONObject pending = VillageChoice.report(e);
+                    runOnUiThread(() -> callback.ready(pending, e.getMessage()));
                 } catch (Exception error) {
                     runOnUiThread(() -> callback.ready(null, "రేట్లు పొందలేకపోయాం. " + error.getLocalizedMessage()));
                 }
@@ -1670,6 +1725,7 @@ public class MainActivity extends Activity {
         loadGpTax(refresh, (report, message) -> {
             if (screen != currentScreenView || isDestroyed()) return;
             if (report == null) { status.setText(message); return; }
+            if (chooseReportGp(report, "epanchayat", tlrProfile(), () -> openGpTax(true))) { status.setText(message); return; }
             status.setText(reportPlace() + "\n" + report.optString("gp") + " · GP " + report.optString("id"));
             org.json.JSONArray rows = report.optJSONArray("rates");
             List<String> headers = Arrays.asList(
@@ -1728,10 +1784,17 @@ public class MainActivity extends Activity {
     }
 
     private String mappedVillage(LandUnitRates source, String scope, String gp) {
-        String saved = prefs.getString("land_village:" + scope, "");
-        String savedName = prefs.getString("land_name:" + scope, "");
-        if (savedName.equals(source.villages.get(saved))) return saved;
-        return LandUnitRates.unique(source.villages, gp);
+        try {
+            String saved = savedGp("registration", scope);
+            if (saved.isEmpty()) {
+                String oldId = prefs.getString("land_village:" + scope, "");
+                String oldName = prefs.getString("land_name:" + scope, "");
+                saved = VillageMatch.token(oldId, oldName);
+            }
+            return VillageMatch.resolve(source.villages, gp, saved);
+        } catch (java.io.IOException unresolved) {
+            return null;
+        }
     }
 
     private java.util.concurrent.CompletableFuture<List<String[]>> fetchLandRows(LandUnitRates source, String id) {
@@ -1771,21 +1834,14 @@ public class MainActivity extends Activity {
             if (isDestroyed() || screen != currentScreenView || !scope.equals(tlrProfile())) return;
             if (error != null) { landError(status, error); return; }
             String id = mappedVillage(source, scope, gp);
-            Runnable choose = () -> {
-                String[] ids = source.villages.keySet().toArray(new String[0]);
-                String[] names = source.villages.values().toArray(new String[0]);
-                new AlertDialog.Builder(this).setTitle(gp + " GPకి సరైన రిజిస్ట్రేషన్ గ్రామం / Select Village")
-                        .setItems(names, (dialog, i) -> {
-                            prefs.edit().putString("land_village:" + scope, ids[i])
-                                    .putString("land_name:" + scope, names[i]).apply();
-                            openLandRates(false);
-                        }).setNegativeButton("రద్దు / Cancel", null).show();
-            };
-            actionSlot.removeAllViews();
-            addMenuItem(actionSlot, "రిజిస్ట్రేషన్ గ్రామం ఎంచుకోండి / Choose Village", choose);
+            Map<String,String> matches = VillageMatch.candidates(source.villages, gp);
+            if (matches.size() > 1) {
+                Runnable choose = () -> chooseGp(matches, "registration", scope, () -> openLandRates(false));
+                addMenuItem(actionSlot, "సరిపోలిన గ్రామాలు / Select village", choose);
+                if (id == null) choose.run();
+            }
             if (id == null) {
-                status.setText("GP పేరు ఖచ్చితంగా సరిపోలలేదు. ఈ మండలంలో సరైన గ్రామాన్ని ఎంచుకోండి.");
-                choose.run();
+                status.setText(matches.isEmpty() ? "ఈ మండలంలో సరిపోలిన గ్రామం లేదు: " + gp : "సరైన గ్రామాన్ని ఎంచుకోండి.");
                 return;
             }
             fetchLandRows(source, id).whenComplete((rows, failure) -> runOnUiThread(() -> {
@@ -1939,6 +1995,10 @@ public class MainActivity extends Activity {
         View page = currentScreenView;
         loadOfficialEpmis(profile, parts, level, refresh, (report, message) -> {
             if (isFinishing() || isDestroyed() || page != currentScreenView || !profile.equals(tlrProfile()) || status.getParent() != content) return;
+            if (chooseReportGp(report, "epmis", profile, () -> syncEpmis(content, level, true))) {
+                status.setText(message);
+                return;
+            }
             JSONObject selected = report == null ? null : report.optJSONObject(level.key);
             if (selected == null) {
                 status.setText(message.isEmpty() ? "The official report was unavailable for " + area + "." : message);
@@ -2019,6 +2079,7 @@ public class MainActivity extends Activity {
         View page = currentScreenView;
         loadOfficialReport(profile, fields, section, refresh, (table, message) -> {
             if (isFinishing() || isDestroyed() || page != currentScreenView || !profile.equals(tlrProfile()) || status.getParent() != content) return;
+            if (chooseReportGp(table, section.service, profile, () -> syncApplicationReport(panel, section, true))) return;
             if (table == null) {
                 status.setText(message);
                 return;
@@ -2105,9 +2166,10 @@ public class MainActivity extends Activity {
         String profile = tlrProfile();
         String[] fields = profile.split(Pattern.quote("|"), -1);
         String reportUrl = savedDashboardUrl(section, profile);
+        String officialGp = prefs.getString(section.cachePrefix() + "verifiedGp", fields[2]);
         LinearLayout panel = openPanchayatReportPage("Official " + section.dashboardLabel() + " Dashboard",
                 () -> showMenu(section));
-        if (fields.length != 4 || !TlrRoute.matchesStage(reportUrl, 4, fields[0], fields[1], fields[2], section.service)) {
+        if (fields.length != 4 || !TlrRoute.matchesStage(reportUrl, 4, fields[0], fields[1], officialGp, section.service)) {
             panel.addView(label("Sync the " + section.dashboardLabel() + " report for your profile first.", 15, 0xff34483b, false));
             return;
         }
@@ -2130,7 +2192,7 @@ public class MainActivity extends Activity {
                 if (!openingReport && TlrSource.HOME.equals(url)) {
                     openingReport = true;
                     view.loadUrl(reportUrl, Collections.singletonMap("Referer", TlrSource.HOME));
-                } else if (TlrRoute.matchesStage(url, 4, fields[0], fields[1], fields[2], section.service)) {
+                } else if (TlrRoute.matchesStage(url, 4, fields[0], fields[1], officialGp, section.service)) {
                     PanchayatReportStyle.applyPortalHeadings(view);
                     view.evaluateJavascript("(function(){var style=document.createElement('style');"
                             + "style.textContent='body *{pointer-events:none!important;user-select:none!important}';"
@@ -2193,7 +2255,7 @@ public class MainActivity extends Activity {
         view.destroy();
     }
 
-    private String tlrProfile() {
+    String tlrProfile() {
         return prefs.getString(PROFILE_DISTRICT,"").trim() + "|"
                 + prefs.getString(PROFILE_MANDAL,"").trim() + "|"
                 + prefs.getString(PROFILE_VILLAGE,"").trim() + "|"
@@ -2228,10 +2290,9 @@ public class MainActivity extends Activity {
     private void loadOfficialReport(String profile, String[] fields, MenuSection section, boolean refresh,
                                     OfficialReportPreload.Result result) {
         prepareReportProfile(profile);
-        String url = savedDashboardUrl(section, profile);
         reportPreload.load(section.service, refresh, callback -> {
             TlrSource source = new TlrSource(this, fields[0], fields[1], fields[2], fields[3], section.service, (table, message) -> {
-                if (table != null && section.cachedDashboard()) {
+                if (table != null && !table.has("gpChoices") && section.cachedDashboard()) {
                     try {
                         table.put("date", new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date()));
                     } catch (org.json.JSONException error) {
@@ -2241,7 +2302,8 @@ public class MainActivity extends Activity {
                 }
                 callback.ready(table, message);
             });
-            source.start(url);
+            source.savedVillage = savedGp(section.service, profile);
+            source.start();
             return source::cancel;
         }, result);
     }
@@ -2266,6 +2328,7 @@ public class MainActivity extends Activity {
             EpmisSource source = new EpmisSource(this, fields[0],
                     scope == EpmisLevel.DISTRICT ? "" : fields[1],
                     scope == EpmisLevel.PANCHAYAT ? fields[2] : "", fields[3], callback::ready);
+            source.savedVillage = savedGp("epmis", tlrProfile());
             source.start();
             return source::cancel;
         }, result);
@@ -2298,6 +2361,7 @@ public class MainActivity extends Activity {
         loadOfficialReport(profile, fields, section, refresh, (table, message) -> {
             if (isFinishing() || isDestroyed() || page != currentScreenView || !profile.equals(tlrProfile())
                     || (section == MenuSection.LAYOUT && !layoutStateMatches())) return;
+            if (chooseReportGp(table, section.service, profile, () -> syncDashboard(panel, section, true))) return;
             if (table == null) {
                 String prefix = section.cachePrefix();
                 boolean hasSaved = profile.equals(prefs.getString(prefix + "profile", ""));
@@ -2311,6 +2375,7 @@ public class MainActivity extends Activity {
                         || !serialized.equals(prefs.getString(prefix + "report", ""))) {
                     ReportData report = dashboardData(section, table);
                     prefs.edit().putString(prefix + "profile", profile).putString(prefix + "url", table.getString("url"))
+                            .putString(prefix + "verifiedGp", table.optString("verifiedGp", fields[2]))
                             .putString(prefix + "report", serialized).apply();
                     saveDashboardLocally(section, report);
                 }

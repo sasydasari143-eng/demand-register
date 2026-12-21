@@ -68,14 +68,13 @@ final class TlrSource {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final String district;
     private final String mandal;
-    private final String village;
+    private String village;
+    String savedVillage = "";
     private final String lgd;
     private final String service;
     private final String reportTitle;
     private final Result result;
     private boolean finished;
-    private String directReport;
-    private boolean triedDashboard;
     private int stage;
     private int generation;
     private int attempts;
@@ -111,8 +110,7 @@ final class TlrSource {
             @Override public void onPageFinished(WebView view, String url) {
                 if (finished || !official(url) || !url.equals(view.getUrl())) return;
                 if (stage == 0) {
-                    if (directReport == null) openDashboard();
-                    else load(4, directReport);
+                    openDashboard();
                     return;
                 }
                 int current = generation;
@@ -125,8 +123,7 @@ final class TlrSource {
         });
     }
 
-    void start(String url) {
-        directReport = TlrRoute.matchesStage(url, 4, district, mandal, village, service) ? url : null;
+    void start() {
         handler.postDelayed(() -> finish(null, "The official " + reportTitle + " report timed out."), 45000);
         load(0, HOME);
     }
@@ -156,11 +153,33 @@ final class TlrSource {
                         if (verified(table, district, mandal, village, lgd, service)) {
                             if ("LP".equals(service)) table = layoutColumns(table);
                             table.put("url", url);
+                            table.put("verifiedGp", village);
                             finish(table, "");
                             return;
                         }
                     } else {
-                        String candidate = nextLink(new JSONArray((String) decoded), stage, district, mandal, village, service);
+                        JSONArray links = new JSONArray((String) decoded);
+                        String candidate;
+                        if (stage == 3) {
+                            java.util.Map<String,String> options = new java.util.LinkedHashMap<>();
+                            for (int i = 0; i < links.length(); i++) {
+                                JSONArray link = links.getJSONArray(i);
+                                String name = link.getString(0), target = link.getString(1);
+                                if (TlrRoute.matchesStage(target, 4, district, mandal, name, service))
+                                    options.put(target, name);
+                            }
+                            try {
+                                candidate = VillageMatch.resolve(options, village, savedVillage);
+                                village = options.get(candidate);
+                            } catch (VillageMatch.Ambiguous e) {
+                                finish(VillageChoice.report(e), e.getMessage());
+                                return;
+                            } catch (java.io.IOException missing) {
+                                candidate = null;
+                            }
+                        } else {
+                            candidate = nextLink(links, stage, district, mandal, village, service);
+                        }
                         if (candidate != null) {
                             load(stage + 1, candidate);
                             return;
@@ -279,12 +298,10 @@ final class TlrSource {
 
     private void retryOrFinish() {
         if (finished) return;
-        if (stage == 4 && !triedDashboard) openDashboard();
-        else finish(null, "The official " + reportTitle + " report could not be reached or verified.");
+        finish(null, "The official " + reportTitle + " report could not be reached or verified.");
     }
 
     private void openDashboard() {
-        triedDashboard = true;
         load(1, PORTAL.replace("servtype=TLR", "servtype=" + service));
     }
 

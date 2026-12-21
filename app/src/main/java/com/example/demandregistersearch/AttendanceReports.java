@@ -123,7 +123,7 @@ final class AttendanceReports extends LinearLayout {
         chooseGp.setTextColor(headingColor);
         chooseGp.setTypeface(null, android.graphics.Typeface.BOLD);
         chooseGp.setVisibility(GONE);
-        chooseGp.setOnClickListener(v -> showGpChoices(names(panchayats)));
+        chooseGp.setOnClickListener(v -> selectGpRow(true));
         detail.addView(chooseGp);
         Button refresh = new Button(activity);
         refresh.setText("Refresh");
@@ -222,13 +222,7 @@ final class AttendanceReports extends LinearLayout {
         if (level < reportsByLevel.length && reportsByLevel[level] != null) {
             showRow(reportsByLevel[level]);
         } else if (level == 3 && panchayats.length() > 0) {
-            chooseGp.setVisibility(VISIBLE);
-            List<String> names = names(panchayats);
-            String saved = preferences.getString(gpKey(), "");
-            List<String> matches = AttendanceGpMatch.candidates(areas[3], names);
-            if (names.contains(saved)) showRow(row(panchayats, saved));
-            else if (matches.size() == 1) showRow(row(panchayats, matches.get(0)));
-            else showGpChoices(matches.isEmpty() ? names : matches);
+            selectGpRow(false);
         } else {
             result.setText(active ? "Loading " + TITLES[level] + "…" : loadError);
         }
@@ -317,11 +311,35 @@ final class AttendanceReports extends LinearLayout {
         portal.loadUrl(next);
     }
 
-    private void showGpChoices(List<String> options) {
+    private void selectGpRow(boolean manual) {
+        List<String> matches = AttendanceGpMatch.candidates(areas[3], names(panchayats));
+        List<JSONObject> rows = new java.util.ArrayList<>();
+        List<String> labels = new java.util.ArrayList<>();
+        List<String> tokens = new java.util.ArrayList<>();
+        for (int i = 0; i < panchayats.length(); i++) {
+            JSONObject row = panchayats.optJSONObject(i);
+            if (row == null) continue;
+            String name = row.optString("name");
+            if (!matches.contains(name)) continue;
+            rows.add(row);
+            String link = row.optString("next", "");
+            boolean duplicate = java.util.Collections.frequency(matches, name) > 1;
+            labels.add(duplicate ? name + " · row " + (i + 1) : name);
+            tokens.add(duplicate && (link.isEmpty() || link.equals("null")) ? "" : VillageMatch.token(link, name));
+        }
+        chooseGp.setVisibility(rows.size() > 1 ? VISIBLE : GONE);
+        if (rows.isEmpty()) { result.setText("ఈ మండలంలో ప్రొఫైల్ గ్రామం సరిపోలలేదు."); return; }
+        if (rows.size() == 1) { showRow(rows.get(0)); return; }
+        String saved = preferences.getString(gpKey(), "");
+        if (!manual && !saved.isEmpty() && java.util.Collections.frequency(tokens, saved) == 1) {
+            showRow(rows.get(tokens.indexOf(saved)));
+            return;
+        }
         result.setText("Select the Gram Panchayat for this profile.");
-        showChoices("Select Gram Panchayat", options.toArray(new String[0]), selected -> {
-            preferences.edit().putString(gpKey(), selected).apply();
-            showRow(row(panchayats, selected));
+        showChoices("Select Gram Panchayat", labels.toArray(new String[0]), label -> {
+            int index = labels.indexOf(label);
+            preferences.edit().putString(gpKey(), tokens.get(index)).apply();
+            showRow(rows.get(index));
         });
     }
 

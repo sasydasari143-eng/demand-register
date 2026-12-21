@@ -1,4 +1,4 @@
-(function (profile) {
+(function (profile, villageId) {
     const key = value => (value || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
     const visible = element => element.getClientRects().length !== 0;
     function visibleSelects(root) {
@@ -75,8 +75,13 @@
     if (new Set(controls).size !== fields.length) return 'waiting';
     for (let index = 0; index < controls.length; index++) {
         const select = controls[index];
+        if (index === 2 && !villageId) {
+            const entries = Array.from(select.options).filter(o => !o.disabled && o.value && o.value !== '0');
+            if (!entries.length) return 'waiting';
+            return entries.map(o => [o.value, o.textContent.trim()]);
+        }
         const options = Array.from(select.options).filter(option =>
-            !option.disabled && option.value && key(option.textContent) === key(profile[index]));
+            !option.disabled && option.value && (index === 2 ? option.value === villageId : key(option.textContent) === key(profile[index])));
         if (options.length !== 1) return 'waiting';
         if (select.selectedIndex !== options[0].index) {
             select.selectedIndex = options[0].index;

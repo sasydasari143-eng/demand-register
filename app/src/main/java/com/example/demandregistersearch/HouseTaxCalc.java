@@ -156,7 +156,7 @@ final class HouseTaxCalc {
         return list;
     }
 
-    LoadedProfile loadProfile(String[] place) throws IOException, JSONException {
+    LoadedProfile loadProfile(String[] place, String saved) throws IOException, JSONException {
         session.newRequest().url(ORIGIN + "/cs").get();
         Document form = session.newRequest().url(FORM_URL).referrer(ORIGIN + "/cs").get();
 
@@ -165,13 +165,13 @@ final class HouseTaxCalc {
             String v = o.val().trim();
             if (!v.isEmpty()) districts.put(v, o.text().trim());
         }
-        String districtCode = GpTaxStandards.match(districts, place[0], "");
+        String districtCode = GpTaxStandards.matchArea(districts, place[0]);
         Map<String, String> mandals = GpTaxStandards.options(
                 queryArray("/mandals", "districtName", districtCode), "mandal");
-        String mandalCode = GpTaxStandards.match(mandals, place[1], "");
+        String mandalCode = GpTaxStandards.matchArea(mandals, place[1]);
         Map<String, String> gps = GpTaxStandards.options(
                 queryArray("/villages", "districtName", districtCode, "mandalName", mandalCode), "village");
-        String gpCode = GpTaxStandards.match(gps, place[2], place.length > 3 ? place[3] : "");
+        String gpCode = VillageMatch.resolve(gps, place[2], saved);
 
         JSONArray revVillages = queryArray("/gpVillages",
                 "districtName", districtCode,
