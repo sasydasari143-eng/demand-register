@@ -1,7 +1,13 @@
 package com.example.demandregistersearch;
 
 import android.app.AlertDialog;
+import android.app.DownloadManager;
 import android.content.Context;
+import android.net.Uri;
+import android.os.Environment;
+import android.webkit.CookieManager;
+import android.webkit.URLUtil;
+import android.widget.Toast;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -10,6 +16,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -77,6 +86,10 @@ final class EpanchayatHub extends FrameLayout {
     private final TextView headerTitle;
     private final TextView headerSub;
     private final TextView headerRightBtn;
+    private final LinearLayout utilityBar;
+    private final TextView webToggleBtn;
+    private final TextView pdfBtn;
+    private final TextView logoutBtn;
     private final LinearLayout leafActionStrip;
     private final FrameLayout bodyHost;
     private final ScrollView bodyScroll;
@@ -85,8 +98,12 @@ final class EpanchayatHub extends FrameLayout {
     private boolean webVisible;
     private boolean disposed;
     private boolean restartingLogin;
+    private boolean citizenServicesMode;
+    private boolean autoOpenedHouseTax;
+    private boolean autoOpenedCitizenServices;
     private String activeScreen = "";
     private String lastCaptchaUrl = "";
+    private int lastCaptchaSeq = -1;
     private String pendingAlert = "";
     private String currentModuleTitle = "";
     private String currentMenuUrl = "";
@@ -112,6 +129,7 @@ final class EpanchayatHub extends FrameLayout {
     private EditText loginCaptcha;
     private ImageView captchaImg;
     private ProgressBar captchaSpinner;
+    private TextView captchaStatus;
     private TextView loginError;
     private TextView loginBtn;
 
@@ -150,11 +168,17 @@ final class EpanchayatHub extends FrameLayout {
 
     EpanchayatHub(Context context, boolean dark, Runnable backAction, Runnable openJalasiriAction,
                   Runnable restartLogin, WebView handedOffWeb, String initialHubJson) {
+        this(context, dark, backAction, openJalasiriAction, restartLogin, handedOffWeb, initialHubJson, false);
+    }
+
+    EpanchayatHub(Context context, boolean dark, Runnable backAction, Runnable openJalasiriAction,
+                  Runnable restartLogin, WebView handedOffWeb, String initialHubJson, boolean citizenServicesMode) {
         super(context);
         this.dark = dark;
         this.backAction = backAction;
         this.openJalasiriAction = openJalasiriAction;
         this.restartLogin = restartLogin;
+        this.citizenServicesMode = citizenServicesMode;
         this.bridgeScript = readAsset(context, "epanchayat-hub.js");
         PortalSession.init(context);
 
@@ -193,14 +217,49 @@ final class EpanchayatHub extends FrameLayout {
         titleCol.addView(headerTitle);
         headerBar.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1));
 
-        headerRightBtn = text("Open Web", 12, Color.WHITE, true);
+        headerRightBtn = text("⌂ Hub", 12, Color.WHITE, true);
         headerRightBtn.setPadding(dp(11), dp(5), dp(11), dp(5));
         headerRightBtn.setBackground(rounded(0x33ffffff, 0, 14));
         headerRightBtn.setOnClickListener(v -> onRightHeaderTap());
         headerBar.addView(headerRightBtn, new LinearLayout.LayoutParams(-2, -2));
         nativeRoot.addView(headerBar, new LinearLayout.LayoutParams(-1, -2));
 
-        // Slim action strip used for Leaf Page Viewer (Mockup 4 right phone)
+        // Persistent utility bar on EVERY page: Open Web / Native View toggle + A4 PDF + Logout
+        utilityBar = new LinearLayout(context);
+        utilityBar.setOrientation(LinearLayout.HORIZONTAL);
+        utilityBar.setGravity(Gravity.CENTER_VERTICAL);
+        utilityBar.setPadding(dp(12), dp(6), dp(12), dp(6));
+        utilityBar.setBackgroundColor(dark ? 0xff162436 : 0xffeef4fb);
+
+        webToggleBtn = text("Open Web", 12, dark ? 0xff9ec5ff : OFFICIAL_BLUE, true);
+        webToggleBtn.setPadding(dp(11), dp(5), dp(11), dp(5));
+        webToggleBtn.setBackground(rounded(dark ? 0xff22334d : Color.WHITE, dark ? 0xff3b5b8a : 0xffbfd4f2, 12));
+        webToggleBtn.setOnClickListener(v -> toggleWeb(!webVisible));
+        utilityBar.addView(webToggleBtn, new LinearLayout.LayoutParams(-2, -2));
+
+        pdfBtn = text("🖨 A4 PDF", 12, Color.WHITE, true);
+        pdfBtn.setPadding(dp(11), dp(5), dp(11), dp(5));
+        pdfBtn.setBackground(rounded(OFFICIAL_BLUE, 0, 12));
+        pdfBtn.setVisibility(View.GONE);
+        pdfBtn.setOnClickListener(v -> {
+            String title = pageTitles.isEmpty() ? headerTitle.getText().toString() : pageTitles.get(pageTitles.size() - 1);
+            printCurrentPageAsA4Pdf(title);
+        });
+        LinearLayout.LayoutParams pdfLp = new LinearLayout.LayoutParams(-2, -2);
+        pdfLp.leftMargin = dp(8);
+        utilityBar.addView(pdfBtn, pdfLp);
+
+        utilityBar.addView(new View(context), new LinearLayout.LayoutParams(0, 1, 1));
+
+        logoutBtn = text("Logout", 12, ERROR_RED, true);
+        logoutBtn.setPadding(dp(11), dp(5), dp(11), dp(5));
+        logoutBtn.setBackground(rounded(dark ? 0xff421c19 : 0xfffdecea, dark ? 0xff7b2f28 : 0xfff5c2bd, 12));
+        logoutBtn.setOnClickListener(v -> confirmHubLogout());
+        utilityBar.addView(logoutBtn, new LinearLayout.LayoutParams(-2, -2));
+
+        nativeRoot.addView(utilityBar, new LinearLayout.LayoutParams(-1, -2));
+
+        // Slim action strip used for Leaf Page Viewer (breadcrumbs)
         leafActionStrip = new LinearLayout(context);
         leafActionStrip.setOrientation(LinearLayout.HORIZONTAL);
         leafActionStrip.setGravity(Gravity.CENTER_VERTICAL);
@@ -278,11 +337,42 @@ final class EpanchayatHub extends FrameLayout {
         })), 700);
     }
 
+    private boolean shouldShowA4Pdf() {
+        if (!"native_page".equals(activeScreen) && !webVisible) return false;
+        String currentTitle = pageTitles.isEmpty() ? headerTitle.getText().toString() : pageTitles.get(pageTitles.size() - 1);
+        String currentUrl = activeWeb() != null && activeWeb().getUrl() != null ? activeWeb().getUrl() : "";
+        String combined = (currentTitle + " " + currentUrl).toLowerCase();
+        return combined.contains("backlog")
+                || combined.contains("back log")
+                || combined.contains("no due")
+                || combined.contains("nodue")
+                || combined.contains("no-due");
+    }
+
+    private void updateUtilityBar() {
+        if (webToggleBtn != null) {
+            if (webVisible) {
+                webToggleBtn.setText("Native View");
+                webToggleBtn.setTextColor(Color.WHITE);
+                webToggleBtn.setBackground(rounded(OFFICIAL_BLUE, OFFICIAL_BLUE_DARK, 12));
+            } else {
+                webToggleBtn.setText("Open Web");
+                webToggleBtn.setTextColor(dark ? 0xff9ec5ff : OFFICIAL_BLUE);
+                webToggleBtn.setBackground(rounded(dark ? 0xff22334d : Color.WHITE, dark ? 0xff3b5b8a : 0xffbfd4f2, 12));
+            }
+        }
+        if (pdfBtn != null) {
+            pdfBtn.setVisibility(shouldShowA4Pdf() ? View.VISIBLE : View.GONE);
+        }
+    }
+
     private void onRightHeaderTap() {
-        if ("native_page".equals(activeScreen) || ("module_menu".equals(activeScreen) && !webVisible)) {
-            goToHubHome();
+        if (citizenServicesMode && !menuStack.isEmpty()) {
+            while (menuStack.size() > 1) menuStack.pop();
+            searchQuery = "";
+            returnToMenuTiles();
         } else {
-            toggleWeb(!webVisible);
+            goToHubHome();
         }
     }
 
@@ -324,6 +414,9 @@ final class EpanchayatHub extends FrameLayout {
                 searchQuery = "";
                 renderCurrentMenuFrame();
                 return true;
+            }
+            if (citizenServicesMode) {
+                return false;
             }
             goToHubHome();
             return true;
@@ -398,7 +491,8 @@ final class EpanchayatHub extends FrameLayout {
                 }
             });
             web.setVisibility(View.VISIBLE);
-            headerRightBtn.setText("native_page".equals(activeScreen) ? "⌂ Hub" : "Native View");
+            headerRightBtn.setText(citizenServicesMode ? "⌂ Services" : "⌂ Hub");
+            updateUtilityBar();
         } else {
             LayoutParams wp = (LayoutParams) web.getLayoutParams();
             wp.topMargin = 0;
@@ -410,11 +504,12 @@ final class EpanchayatHub extends FrameLayout {
             }
             ViewGroup.LayoutParams rlp = nativeRoot.getLayoutParams();
             rlp.height = ViewGroup.LayoutParams.MATCH_PARENT;
-            nativeRoot.setLayoutParams(rlp);
             nativeRoot.setBackgroundColor(pageBg());
+            nativeRoot.setLayoutParams(rlp);
             leafActionStrip.setVisibility(View.GONE);
             bodyHost.setVisibility(View.VISIBLE);
-            headerRightBtn.setText("module_menu".equals(activeScreen) ? "⌂ Hub" : "Open Web");
+            headerRightBtn.setText(citizenServicesMode ? "⌂ Services" : "⌂ Hub");
+            updateUtilityBar();
             activeWeb().evaluateJavascript("if(window.epHubEmitNow){window.epHubEmitNow();}", null);
         }
     }
@@ -440,6 +535,32 @@ final class EpanchayatHub extends FrameLayout {
         w.getSettings().setJavaScriptCanOpenWindowsAutomatically(true);
         w.removeJavascriptInterface("EpanchayatHubBridge");
         w.addJavascriptInterface(new Bridge(), "EpanchayatHubBridge");
+        w.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+            if (url == null || !JalasiriRoute.allowed(url)) {
+                Toast.makeText(getContext(), "Blocked untrusted download link.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try {
+                String filename = URLUtil.guessFileName(url, contentDisposition, mimetype);
+                if (filename == null || filename.trim().isEmpty()) filename = "DemandRegister-Certificate.pdf";
+                DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+                String cookies = CookieManager.getInstance().getCookie(url);
+                if (cookies != null && !cookies.isEmpty()) req.addRequestHeader("Cookie", cookies);
+                if (userAgent != null && !userAgent.isEmpty()) req.addRequestHeader("User-Agent", userAgent);
+                if (mimetype != null && !mimetype.isEmpty()) req.setMimeType(mimetype);
+                req.setTitle(filename);
+                req.setDescription("Downloading from Telangana ePanchayat...");
+                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
+                DownloadManager dm = (DownloadManager) getContext().getSystemService(Context.DOWNLOAD_SERVICE);
+                if (dm != null) {
+                    dm.enqueue(req);
+                    Toast.makeText(getContext(), "Downloading " + filename + " to Downloads...", Toast.LENGTH_LONG).show();
+                }
+            } catch (Throwable error) {
+                Toast.makeText(getContext(), "Could not start download. Try 🖨 A4 PDF to save.", Toast.LENGTH_LONG).show();
+            }
+        });
         w.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return !JalasiriRoute.allowed(request.getUrl().toString());
@@ -522,6 +643,15 @@ final class EpanchayatHub extends FrameLayout {
                     }, 850);
                 });
                 return true;
+            }
+
+            @Override public boolean onShowFileChooser(WebView view, android.webkit.ValueCallback<Uri[]> callback,
+                                                     WebChromeClient.FileChooserParams params) {
+                if (disposed || !(getContext() instanceof MainActivity)) {
+                    callback.onReceiveValue(null);
+                    return false;
+                }
+                return ((MainActivity) getContext()).openWebFileChooser(callback, params);
             }
 
             @Override public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
@@ -607,6 +737,9 @@ final class EpanchayatHub extends FrameLayout {
     private void onDeptLogin(JSONObject s) {
         if (webVisible) toggleWeb(false);
         String cap = s.optString("captchaDataUrl", "");
+        boolean capLoading = s.optBoolean("captchaLoading", false);
+        boolean capSynced = s.optBoolean("captchaSynced", false);
+        int capSeq = s.optInt("captchaSeq", 0);
         String err = s.optString("error", "");
         if (err.isEmpty() && !pendingAlert.isEmpty() && "dept_login".equals(activeScreen)) err = pendingAlert;
 
@@ -614,13 +747,14 @@ final class EpanchayatHub extends FrameLayout {
             pendingAlert = "";
             activeScreen = "dept_login";
             lastCaptchaUrl = "";
-            setHeader("ePanchayat Site", "Demand Register", "Open Web");
+            lastCaptchaSeq = -1;
+            setHeader(citizenServicesMode ? "Citizen Services" : "ePanchayat Site", "Demand Register", "Open Web");
             bodyContent.removeAllViews();
 
             addBadge(bodyContent, "Official ePanchayat Session");
             LinearLayout card = card(bodyContent);
             card.addView(h2("Department Login"));
-            TextView sub = text("One login unlocks all 10 portal modules", 13, mutedText(), false);
+            TextView sub = text(citizenServicesMode ? "Sign in to open Citizen Services" : "One login unlocks all 10 portal modules", 13, mutedText(), false);
             sub.setPadding(0, dp(2), 0, dp(12));
             card.addView(sub);
 
@@ -638,7 +772,16 @@ final class EpanchayatHub extends FrameLayout {
             loginPass = (EditText) pw.getTag();
             card.addView(pw, margins(0, dp(4), 0, dp(12)));
 
-            card.addView(lbl("Enter Captcha"));
+            LinearLayout capHead = new LinearLayout(getContext());
+            capHead.setOrientation(LinearLayout.HORIZONTAL);
+            capHead.setGravity(Gravity.CENTER_VERTICAL);
+            capHead.addView(lbl("Enter Captcha"), new LinearLayout.LayoutParams(0, -2, 1));
+            captchaStatus = text("Syncing...", 10, mutedText(), true);
+            captchaStatus.setPadding(dp(7), dp(2), dp(7), dp(2));
+            captchaStatus.setBackground(rounded(dark ? 0xff22334d : 0xffeef4fd, 0, 8));
+            capHead.addView(captchaStatus);
+            card.addView(capHead);
+
             LinearLayout row = new LinearLayout(getContext());
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
@@ -657,8 +800,14 @@ final class EpanchayatHub extends FrameLayout {
             rf.setBackground(rounded(dark ? 0xff22334d : 0xffe4eefc, dark ? 0xff3b5b8a : 0xffbfd4f2, 12));
             rf.setOnClickListener(v -> {
                 lastCaptchaUrl = "";
+                lastCaptchaSeq = -1;
                 captchaSpinner.setVisibility(View.VISIBLE);
                 captchaImg.setVisibility(View.INVISIBLE);
+                if (captchaStatus != null) {
+                    captchaStatus.setText("Refreshing...");
+                    captchaStatus.setTextColor(mutedText());
+                    captchaStatus.setBackground(rounded(dark ? 0xff22334d : 0xffeef4fd, 0, 8));
+                }
                 loginCaptcha.setText("");
                 activeWeb().evaluateJavascript("window.epHubActions && window.epHubActions.refreshCaptcha()", null);
             });
@@ -687,25 +836,51 @@ final class EpanchayatHub extends FrameLayout {
             });
             card.addView(loginBtn, new LinearLayout.LayoutParams(-1, dp(48)));
 
-            TextView hint = text("Next step: 6-digit OTP verification → All 10 module tiles", 12, mutedText(), false);
+            TextView hint = text(citizenServicesMode
+                    ? "Next step: 6-digit OTP verification → Citizen Services"
+                    : "Next step: 6-digit OTP verification → All 10 module tiles", 12, mutedText(), false);
             hint.setGravity(Gravity.CENTER);
             hint.setPadding(dp(8), dp(12), dp(8), 0);
             bodyContent.addView(hint);
             bodyScroll.scrollTo(0, 0);
         }
 
-        if (!cap.isEmpty() && !cap.equals(lastCaptchaUrl)) {
+        if (capLoading) {
+            captchaSpinner.setVisibility(View.VISIBLE);
+            captchaImg.setVisibility(View.INVISIBLE);
+            if (captchaStatus != null) {
+                captchaStatus.setText("Syncing...");
+                captchaStatus.setTextColor(mutedText());
+                captchaStatus.setBackground(rounded(dark ? 0xff22334d : 0xffeef4fd, 0, 8));
+            }
+        } else if (!cap.isEmpty() && (!cap.equals(lastCaptchaUrl) || capSeq != lastCaptchaSeq)) {
             Bitmap b = decodeDataUrl(cap);
             if (b != null) {
                 lastCaptchaUrl = cap;
+                lastCaptchaSeq = capSeq;
                 captchaImg.setImageBitmap(b);
                 captchaImg.setVisibility(View.VISIBLE);
                 captchaSpinner.setVisibility(View.GONE);
+                if (captchaStatus != null) {
+                    captchaStatus.setText(capSynced ? "● Synced" : "Ready");
+                    captchaStatus.setTextColor(capSynced ? SUCCESS_GREEN : OFFICIAL_BLUE);
+                    captchaStatus.setBackground(rounded(capSynced ? 0xffe4f5ec : 0xffeef4fd, 0, 8));
+                }
+            }
+        } else if (!capLoading && cap.isEmpty()) {
+            captchaSpinner.setVisibility(View.GONE);
+            if (captchaStatus != null) {
+                captchaStatus.setText("Tap ↻ to retry");
+                captchaStatus.setTextColor(ERROR_RED);
+                captchaStatus.setBackground(rounded(0xfffdecea, 0, 8));
             }
         }
         if (!err.isEmpty()) {
             showBanner(loginError, err, true);
             setBusy(loginBtn, true, "Generate OTP to Login");
+            if (err.toLowerCase().contains("captcha") && loginCaptcha != null) {
+                loginCaptcha.setText("");
+            }
         }
     }
 
@@ -790,6 +965,33 @@ final class EpanchayatHub extends FrameLayout {
         if (webVisible) toggleWeb(false);
         openedModuleLabel = "";
         lastHubState = s;
+        if (citizenServicesMode && !autoOpenedHouseTax) {
+            JSONArray mods = s.optJSONArray("modules");
+            if (mods != null) {
+                for (int i = 0; i < mods.length(); i++) {
+                    JSONObject m = mods.optJSONObject(i);
+                    if (m == null) continue;
+                    String label = m.optString("label", "").trim().toLowerCase();
+                    if (label.equals("house tax")) {
+                        autoOpenedHouseTax = true;
+                        openedModuleLabel = "Citizen Services";
+                        int formIdx = m.optInt("formIndex", -1);
+                        String actionUrl = EpanchayatNavHelper.resolveSafeUrl(HOME_URL, m.optString("action", ""));
+                        if (formIdx >= 0) {
+                            renderConnecting("Opening Citizen Services...");
+                            mainHandler.postDelayed(() -> {
+                                if (!disposed) triggerForm(formIdx);
+                            }, 200);
+                            return;
+                        } else if (!actionUrl.isEmpty()) {
+                            renderConnecting("Opening Citizen Services...");
+                            web.loadUrl(actionUrl);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
         activeScreen = "hub_home";
         menuStack.clear();
         renderHubHome(s);
@@ -1062,6 +1264,18 @@ final class EpanchayatHub extends FrameLayout {
         JSONArray items = s.optJSONArray("items");
         if (items == null || items.length() == 0) return;
 
+        if (citizenServicesMode && !autoOpenedCitizenServices) {
+            JSONObject citizenNode = findMenuNodeByTitle(items, "citizen services");
+            if (citizenNode != null) {
+                JSONArray citizenItems = citizenNode.optJSONArray("children");
+                if (citizenItems != null && citizenItems.length() > 0) {
+                    autoOpenedCitizenServices = true;
+                    modTitle = citizenNode.optString("label", "Citizen Services");
+                    items = citizenItems;
+                }
+            }
+        }
+
         lastDashboard = s.optJSONObject("dashboard");
         if (!modTitle.equals(currentModuleTitle) || !url.equals(currentMenuUrl) || menuStack.isEmpty()) {
             currentModuleTitle = modTitle;
@@ -1094,6 +1308,22 @@ final class EpanchayatHub extends FrameLayout {
         }
         activeScreen = "module_menu";
         renderCurrentMenuFrame();
+    }
+
+    private static JSONObject findMenuNodeByTitle(JSONArray items, String targetLower) {
+        if (items == null) return null;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject node = items.optJSONObject(i);
+            if (node == null) continue;
+            String label = node.optString("label", "").trim().toLowerCase().replaceAll("\\s+", " ");
+            if (label.equals(targetLower) || label.contains(targetLower)) {
+                JSONArray children = node.optJSONArray("children");
+                if (children != null && children.length() > 0) return node;
+            }
+            JSONObject nested = findMenuNodeByTitle(node.optJSONArray("children"), targetLower);
+            if (nested != null) return nested;
+        }
+        return null;
     }
 
     private void addBreadcrumbs(LinearLayout parent) {
@@ -1374,9 +1604,58 @@ final class EpanchayatHub extends FrameLayout {
         String title = pageTitles.isEmpty() ? s.optString("title", "ePanchayat") : pageTitles.get(pageTitles.size() - 1);
         setHeader(title, "ePanchayat", "⌂ Hub");
         leafActionStrip.removeAllViews();
-        addBreadcrumbs(leafActionStrip);
+        HorizontalScrollView crumbScroll = new HorizontalScrollView(getContext());
+        crumbScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout crumbHost = new LinearLayout(getContext());
+        crumbHost.setOrientation(LinearLayout.HORIZONTAL);
+        crumbScroll.addView(crumbHost);
+        addBreadcrumbs(crumbHost);
+        leafActionStrip.addView(crumbScroll, new LinearLayout.LayoutParams(-1, -2));
+        renderLeafNativeCard(title);
         toggleWeb(true);
+        updateUtilityBar();
         activeWeb().requestFocus();
+    }
+
+    private void renderLeafNativeCard(String title) {
+        bodyContent.removeAllViews();
+        addBreadcrumbs(bodyContent);
+        LinearLayout c = card(bodyContent);
+        c.addView(h2(title == null || title.trim().isEmpty() ? "Portal Page" : title));
+        TextView desc = text("This official ePanchayat page is live inside the Android WebView with full touch, zoom, scrolling, clickable portal actions, and downloads.", 13, mutedText(), false);
+        desc.setPadding(0, dp(6), 0, dp(14));
+        c.addView(desc);
+        TextView openBtn = primaryBtn("Open Live Web View");
+        openBtn.setOnClickListener(v -> toggleWeb(true));
+        c.addView(openBtn, new LinearLayout.LayoutParams(-1, dp(48)));
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowLp = margins(0, dp(10), 0, 0);
+        if (shouldShowA4Pdf()) {
+            TextView pdf = stripButton("🖨 Print / A4 PDF", v -> printCurrentPageAsA4Pdf(title));
+            row.addView(pdf, new LinearLayout.LayoutParams(0, -2, 1));
+            View spacer = new View(getContext());
+            row.addView(spacer, new LinearLayout.LayoutParams(dp(8), 1));
+        }
+        TextView back = stripButton("← Back to Menu", v -> returnToMenuTiles());
+        row.addView(back, new LinearLayout.LayoutParams(0, -2, 1));
+        c.addView(row, rowLp);
+    }
+
+    private void printCurrentPageAsA4Pdf(String title) {
+        try {
+            PrintManager printManager = (PrintManager) getContext().getSystemService(Context.PRINT_SERVICE);
+            if (printManager == null) return;
+            String jobName = "DemandRegister-" + (title == null || title.trim().isEmpty()
+                    ? "CitizenService" : title.trim().replaceAll("[^a-zA-Z0-9_-]+", "_"));
+            PrintDocumentAdapter adapter = activeWeb().createPrintDocumentAdapter(jobName);
+            PrintAttributes attrs = new PrintAttributes.Builder()
+                    .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                    .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+                    .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                    .build();
+            printManager.print(jobName, adapter, attrs);
+        } catch (Throwable ignored) {}
     }
 
     // ---- Connecting & Error States ----
@@ -1468,7 +1747,8 @@ final class EpanchayatHub extends FrameLayout {
     private void setHeader(String title, String sub, String rightText) {
         headerTitle.setText(title);
         headerSub.setText(sub);
-        headerRightBtn.setText(rightText);
+        headerRightBtn.setText(citizenServicesMode ? "⌂ Services" : "⌂ Hub");
+        updateUtilityBar();
     }
 
     private TextView stripButton(String label, OnClickListener click) {

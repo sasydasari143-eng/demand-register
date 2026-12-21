@@ -39,6 +39,55 @@
         return true;
     }
 
+    function getLoginModal() {
+        return document.getElementById('myModal') || null;
+    }
+
+    function modalEl(id) {
+        const modal = getLoginModal();
+        if (modal) {
+            const inside = modal.querySelector('#' + id);
+            if (inside) return inside;
+        }
+        return document.getElementById(id);
+    }
+
+    let captchaSyncStarted = false;
+    let captchaSynced = false;
+    let captchaLoading = false;
+    let captchaSeq = 0;
+
+    function syncLiveCaptcha(force) {
+        const img = modalEl('img1');
+        if (!img) return;
+        if (!force && captchaSyncStarted) return;
+        captchaSyncStarted = true;
+        captchaSynced = false;
+        captchaLoading = true;
+        captchaSeq++;
+        const seq = captchaSeq;
+        const finishSync = ok => {
+            if (seq !== captchaSeq) return;
+            captchaLoading = false;
+            captchaSynced = !!ok;
+            scheduleEmit(20);
+        };
+        img.onload = () => finishSync(img.naturalWidth > 0 && img.naturalHeight > 0);
+        img.onerror = () => finishSync(false);
+        const btn = document.querySelector('#myModal button.fa-refresh, #myModal button[onclick*="refreshcaptcha" i], #myModal a[onclick*="refreshcaptcha" i]');
+        if (force && btn) {
+            btn.click();
+        } else {
+            img.src = 'CaptchaServlet?t=' + Date.now() + '_' + seq;
+        }
+        setTimeout(() => {
+            if (seq === captchaSeq && captchaLoading) {
+                finishSync(img.complete && img.naturalWidth > 0);
+            }
+        }, 12000);
+        scheduleEmit(10);
+    }
+
     function getCaptchaDataUrl(img) {
         if (!img || !img.complete || img.naturalWidth === 0 || img.naturalHeight === 0) return '';
         try {
@@ -58,8 +107,20 @@
     function watchCaptchaImage(img) {
         if (!img || img.jalasiriWatched) return;
         img.jalasiriWatched = true;
-        img.addEventListener('load', () => scheduleEmit(50));
-        img.addEventListener('error', () => scheduleEmit(200));
+        img.addEventListener('load', () => {
+            if (captchaLoading && img.naturalWidth > 0) {
+                captchaLoading = false;
+                captchaSynced = true;
+            }
+            scheduleEmit(40);
+        });
+        img.addEventListener('error', () => {
+            if (captchaLoading) {
+                captchaLoading = false;
+                captchaSynced = false;
+            }
+            scheduleEmit(120);
+        });
     }
 
     function findErrorText(container) {
@@ -494,36 +555,37 @@
     }
 
     function detectDeptLogin() {
-        const pwd = document.getElementById('npwd');
-        const user = document.getElementById('userId');
-        const cp = document.getElementById('cp');
-        const img = document.getElementById('img1');
+        const pwd = modalEl('npwd');
+        const user = modalEl('userId');
+        const cp = modalEl('cp');
+        const img = modalEl('img1');
         if (!pwd || !user || !cp || !visible(pwd)) return null;
-        if (img) watchCaptchaImage(img);
-        const modal = document.getElementById('myModal') || pwd.closest('form') || document.body;
-        const unexpected = countUnexpectedLoginControls(modal, new Set([user, pwd, cp]));
-        // Also mirror #pvals error text on login screen
-        if (modal) {
-            const pvals = document.getElementById('pvals');
-            if (pvals && visible(pvals)) {
-                const pv = cleanText(pvals.textContent);
-                if (pv) {
-                    return {
-                        screen: 'dept_login',
-                        username: user.value || '',
-                        captchaDataUrl: getCaptchaDataUrl(img),
-                        error: pv,
-                        hasExtraControls: unexpected > 0,
-                        url: location.href
-                    };
+        if (img) {
+            watchCaptchaImage(img);
+            // Fix official /cs race: onload_captcha() requests img1 then img2, so img2 overwrites the session captcha.
+            // Wait until the page finishes loading, then refresh ONLY #img1 once so the displayed image matches the session.
+            if (!captchaSyncStarted) {
+                if (document.readyState === 'complete') {
+                    setTimeout(() => syncLiveCaptcha(false), 350);
+                } else {
+                    window.addEventListener('load', () => setTimeout(() => syncLiveCaptcha(false), 350), { once: true });
+                    // Safety fallback if load event is delayed
+                    setTimeout(() => { if (!captchaSyncStarted) syncLiveCaptcha(false); }, 1800);
                 }
             }
         }
+        const modal = getLoginModal() || pwd.closest('form') || document.body;
+        const unexpected = countUnexpectedLoginControls(modal, new Set([user, pwd, cp]));
+        const pvals = modalEl('pvals');
+        const pv = pvals && visible(pvals) ? cleanText(pvals.textContent) : '';
         return {
             screen: 'dept_login',
             username: user.value || '',
-            captchaDataUrl: getCaptchaDataUrl(img),
-            error: findErrorText(modal),
+            captchaDataUrl: captchaSynced ? getCaptchaDataUrl(img) : '',
+            captchaLoading: !captchaSynced && (captchaLoading || !captchaSyncStarted),
+            captchaSeq,
+            captchaSynced,
+            error: pv || findErrorText(modal),
             hasExtraControls: unexpected > 0,
             url: location.href
         };
@@ -742,28 +804,17 @@
 
     window.jalasiriActions = {
         refreshCaptcha() {
-            const btn = document.querySelector('#myModal button.fa-refresh, button[onclick*="refreshcaptcha" i], a[onclick*="refreshcaptcha" i]');
-            if (btn) {
-                btn.click();
-            } else if (typeof window.refreshcaptcha === 'function') {
-                window.refreshcaptcha();
-            } else {
-                const img = document.getElementById('img1');
-                if (img && img.src) {
-                    const base = img.src.split('?')[0];
-                    img.src = base + '?t=' + Date.now();
-                }
-            }
-            scheduleEmit(400);
+            syncLiveCaptcha(true);
         },
 
         submitDeptLogin(user, pass, captcha) {
-            const userEl = document.getElementById('userId')
-                || [...document.querySelectorAll('input[type=text]')].find(visible);
-            const passEl = document.getElementById('npwd')
-                || [...document.querySelectorAll('input[type=password]')].find(visible);
-            const capEl = document.getElementById('cp')
-                || [...document.querySelectorAll('input')].filter(visible)
+            const modal = getLoginModal() || document;
+            const userEl = modalEl('userId')
+                || [...modal.querySelectorAll('input[type=text]')].find(visible);
+            const passEl = modalEl('npwd')
+                || [...modal.querySelectorAll('input[type=password]')].find(visible);
+            const capEl = modalEl('cp')
+                || [...modal.querySelectorAll('input')].filter(visible)
                     .find(n => /captcha|cp/i.test([n.id, n.name, n.placeholder].join(' ')));
             if (!userEl || !passEl) return false;
             userEl.value = user || '';
@@ -774,7 +825,7 @@
                 capEl.value = captcha || '';
                 dispatchInputEvents(capEl);
             }
-            const submit = document.getElementById('submit1')
+            const submit = modalEl('submit1')
                 || (passEl.form && passEl.form.querySelector('input[type=submit], button[type=submit]'));
             if (submit) {
                 submit.click();

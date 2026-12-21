@@ -83,6 +83,8 @@ public class MainActivity extends Activity {
     private static final int PICK_XLSX = 4101;
     private static final int CREATE_FIRESTORE_REPORT = 4102;
     private static final int PICK_FIRESTORE_XLSX = 4103;
+    private static final int WEB_FILE_CHOOSER = 4105;
+    private android.webkit.ValueCallback<Uri[]> pendingWebFileCallback;
     private static final String PROFILE_SECRETARY = "profile_secretary";
     private static final String PROFILE_VILLAGE = "profile_village";
     private static final String PROFILE_MANDAL = "profile_mandal";
@@ -130,6 +132,7 @@ public class MainActivity extends Activity {
     private MenuSection openMenuSection;
 
     private enum MenuSection {
+        DCB_REPORT("DCB రిపోర్ట్"),
         DATA_SOURCE("డేటా సోర్స్"),
         FIRESTORE_DEMAND("ఫైర్‌స్టోర్ డిమాండ్ సోర్స్"),
         REPORTS("రిపోర్ట్స్"),
@@ -147,6 +150,7 @@ public class MainActivity extends Activity {
         HOUSE_TAX("House Tax Assessee Details"),
         JALASIRI("జలసిరి వర్క్స్ ఎంట్రీ"),
         EPANCHAYAT_SITE("ePanchayat Site"),
+        CITIZEN_SERVICES("Citizen Services / సిటిజన్ సర్వీసెస్"),
         SETTINGS("Settings");
 
         final String title;
@@ -163,6 +167,11 @@ public class MainActivity extends Activity {
 
         boolean cachedDashboard() {
             return this == TLR || this == LAYOUT;
+        }
+
+        boolean underDcbReport() {
+            return this == DATA_SOURCE || this == FIRESTORE_DEMAND
+                    || this == EXCEL_FILES || this == FIREBASE || this == ERROR_REPORT;
         }
 
         String dashboardLabel() {
@@ -295,8 +304,7 @@ public class MainActivity extends Activity {
         initializeFirebaseIfAvailable();
         loadSavedBooks();
         if (!hasProfile()) {
-            if (firebaseAuth != null && firebaseAuth.getCurrentUser() != null) showProfileSetup();
-            else showInitialSignIn();
+            showProfileSetup();
         } else {
             buildScreen();
             if (state != null) {
@@ -359,10 +367,6 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putBoolean("settings_open", isMenuScreenOpen() && openMenuSection == MenuSection.SETTINGS);
         if (search != null) state.putString("search_query", search.getText().toString());
-    }
-
-    private void showInitialSignIn() {
-        showAccountEntry(false);
     }
 
     private void showAccountEntry(boolean creatingAccount) {
@@ -779,8 +783,12 @@ public class MainActivity extends Activity {
             return;
         }
         if (isMenuScreenOpen() && openMenuSection != null) {
-            showMenu(openMenuSection.service != null || openMenuSection == MenuSection.EPMIS
-                    ? MenuSection.EPANCHAYAT_REPORTS : null);
+            if (openMenuSection.underDcbReport()) {
+                showMenu(MenuSection.DCB_REPORT);
+            } else {
+                showMenu(openMenuSection.service != null || openMenuSection == MenuSection.EPMIS
+                        ? MenuSection.EPANCHAYAT_REPORTS : null);
+            }
             return;
         }
         if (mainScreenView != null && currentScreenView != null && currentScreenView != mainScreenView) {
@@ -879,6 +887,10 @@ public class MainActivity extends Activity {
             openHubEntry(PortalSession.isPrimaryLoggedIn());
             return;
         }
+        if (section == MenuSection.CITIZEN_SERVICES) {
+            openCitizenServices(PortalSession.isPrimaryLoggedIn(), null, "");
+            return;
+        }
         if (section == MenuSection.JALASIRI) {
             destroyTlrViews();
             LinearLayout page = new LinearLayout(this);
@@ -922,9 +934,10 @@ public class MainActivity extends Activity {
 
         if (section == null) {
             for (MenuSection entry : MenuSection.values()) {
-                if (entry != MenuSection.SETTINGS && entry.service == null
+                if (entry != MenuSection.SETTINGS && !entry.underDcbReport() && entry.service == null
                         && entry != MenuSection.EPMIS && entry != MenuSection.HOUSE_TAX
-                        && entry != MenuSection.JALASIRI && entry != MenuSection.EPANCHAYAT_SITE) {
+                        && entry != MenuSection.JALASIRI && entry != MenuSection.EPANCHAYAT_SITE
+                        && entry != MenuSection.CITIZEN_SERVICES) {
                     addMenuTile(panel, entry);
                 }
             }
@@ -935,6 +948,7 @@ public class MainActivity extends Activity {
             addMenuTile(panel, MenuSection.SETTINGS);
         } else {
             switch (section) {
+                case DCB_REPORT: addDcbReportMenu(panel); break;
                 case DATA_SOURCE: addDataSourceMenu(panel); break;
                 case FIRESTORE_DEMAND: addFirestoreDemandMenu(panel); break;
                 case REPORTS: addReportsMenu(panel); break;
@@ -1060,6 +1074,7 @@ public class MainActivity extends Activity {
                 "Building Permission", "EPMIS Report", "House Tax Assessee Details", "Jalasiri Works Entry"};
         panel.setPadding(dp(7), dp(4), dp(7), dp(12));
         addActionTile(panel, "ePanchayat Site", R.drawable.report_epmis, () -> showMenu(MenuSection.EPANCHAYAT_SITE));
+        addActionTile(panel, "Citizen Services / సిటిజన్ సర్వీసెస్", R.drawable.report_person, () -> showMenu(MenuSection.CITIZEN_SERVICES));
         for (int i = 0; i < sections.length; i++) {
             MenuSection section = sections[i];
             addActionTile(panel, names[i], icons[i], () -> showMenu(section));
@@ -1878,6 +1893,40 @@ public class MainActivity extends Activity {
 
     private void openHubEntry(boolean authenticated) {
         openHubEntry(authenticated, null, "");
+    }
+
+    private void openCitizenServices(boolean authenticated, android.webkit.WebView handedOffWeb, String initialHubJson) {
+        destroyTlrViews();
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        applySafeWindowInsets(page, 0, 0, 0);
+        Runnable exit = () -> showMenu(MenuSection.EPANCHAYAT_REPORTS);
+        View content;
+        java.util.function.BooleanSupplier back;
+        if (authenticated) {
+            EpanchayatHub hub = new EpanchayatHub(this, darkTheme, exit,
+                    () -> showMenu(MenuSection.JALASIRI), () -> openCitizenServices(false, null, ""),
+                    handedOffWeb, initialHubJson, true);
+            content = hub;
+            back = hub::handleSystemBack;
+        } else {
+            JalasiriPortal login = new JalasiriPortal(this, darkTheme, exit,
+                    (liveWeb, hubJson) -> openCitizenServices(true, liveWeb, hubJson),
+                    "Citizen Services");
+            content = login;
+            back = login::handleSystemBack;
+        }
+        page.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        showFullScreenPage(page, null);
+        final Runnable[] handleBack = new Runnable[1];
+        handleBack[0] = () -> {
+            if (back.getAsBoolean()) {
+                reportBack = handleBack[0];
+                return;
+            }
+            exit.run();
+        };
+        reportBack = handleBack[0];
     }
 
     private void openHubEntry(boolean authenticated, android.webkit.WebView handedOffWeb, String initialHubJson) {
@@ -3150,6 +3199,7 @@ public class MainActivity extends Activity {
     private void addMenuTile(LinearLayout panel, MenuSection section) {
         int icon;
         switch (section) {
+            case DCB_REPORT: icon = R.drawable.report_epmis; break;
             case DATA_SOURCE: icon = android.R.drawable.ic_menu_agenda; break;
             case FIRESTORE_DEMAND: icon = android.R.drawable.ic_menu_upload; break;
             case REPORTS: icon = R.drawable.report_epmis; break;
@@ -3161,6 +3211,14 @@ public class MainActivity extends Activity {
             default: icon = android.R.drawable.ic_menu_preferences;
         }
         addActionTile(panel, section.title, icon, () -> showMenu(section));
+    }
+
+    private void addDcbReportMenu(LinearLayout panel) {
+        addMenuTile(panel, MenuSection.DATA_SOURCE);
+        addMenuTile(panel, MenuSection.FIRESTORE_DEMAND);
+        addMenuTile(panel, MenuSection.EXCEL_FILES);
+        addMenuTile(panel, MenuSection.FIREBASE);
+        addMenuTile(panel, MenuSection.ERROR_REPORT);
     }
 
     private void addDataSourceMenu(LinearLayout panel) {
@@ -3245,7 +3303,7 @@ public class MainActivity extends Activity {
     private void addFirebaseMenu(LinearLayout panel) {
         TextView cloudAccount = label(firebaseAuth != null && firebaseAuth.getCurrentUser() != null
                 ? "Firebase ఖాతా: " + firebaseAuth.getCurrentUser().getEmail() + " · Sign out"
-                : "Firebase ఖాతాతో Sign in", 14, Color.rgb(48, 81, 65), true);
+                : "Firebase ఖాతా తెరవండి / Sign in", 14, Color.rgb(48, 81, 65), true);
         ReportMenuDesign design = new ReportMenuDesign(this, darkTheme);
         cloudAccount.setGravity(Gravity.CENTER);
         cloudAccount.setMinimumHeight(dp(96));
@@ -3266,7 +3324,7 @@ public class MainActivity extends Activity {
                 results.removeAllViews();
                 status.setVisibility(View.GONE);
                 Toast.makeText(this, "Firebase నుంచి సైన్ అవుట్ అయ్యారు", Toast.LENGTH_SHORT).show();
-            } else showAccountEntry(false);
+            } else showAccountEntry(true);
         });
         addMenuItem(panel, "☁  Excel ఫైల్‌ను Firestore‌కు upload చేయండి", this::showFirestoreImportPicker);
         addMenuItem(panel, "🗑  Firestore Cloud Sync Delete", this::openFirestoreDeleteAuthentication);
@@ -4369,8 +4427,55 @@ public class MainActivity extends Activity {
         csv.append("\r\n");
     }
 
+    boolean openWebFileChooser(android.webkit.ValueCallback<Uri[]> callback,
+                               android.webkit.WebChromeClient.FileChooserParams params) {
+        if (pendingWebFileCallback != null) {
+            pendingWebFileCallback.onReceiveValue(null);
+            pendingWebFileCallback = null;
+        }
+        pendingWebFileCallback = callback;
+        try {
+            Intent intent = params != null ? params.createIntent() : null;
+            if (intent == null) {
+                intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("*/*");
+            }
+            if (params != null && params.getMode() == android.webkit.WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            }
+            startActivityForResult(intent, WEB_FILE_CHOOSER);
+            return true;
+        } catch (RuntimeException error) {
+            pendingWebFileCallback = null;
+            callback.onReceiveValue(null);
+            Toast.makeText(this, "ఫైల్ సెలెక్టర్ ఓపెన్ కాలేదు.", Toast.LENGTH_LONG).show();
+            return false;
+        }
+    }
+
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
         super.onActivityResult(requestCode,resultCode,data);
+        if (requestCode == WEB_FILE_CHOOSER) {
+            android.webkit.ValueCallback<Uri[]> callback = pendingWebFileCallback;
+            pendingWebFileCallback = null;
+            if (callback != null) {
+                Uri[] uris = null;
+                if (resultCode == RESULT_OK && data != null) {
+                    if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                        int count = data.getClipData().getItemCount();
+                        uris = new Uri[count];
+                        for (int i = 0; i < count; i++) {
+                            uris[i] = data.getClipData().getItemAt(i).getUri();
+                        }
+                    } else if (data.getData() != null) {
+                        uris = new Uri[]{data.getData()};
+                    }
+                }
+                callback.onReceiveValue(uris);
+            }
+            return;
+        }
         if (requestCode == SAVE_REPORT) {
             ReportData report = pendingReportExport;
             pendingReportExport = null;

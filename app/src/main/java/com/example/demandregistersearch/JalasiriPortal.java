@@ -83,6 +83,8 @@ final class JalasiriPortal extends FrameLayout {
     private boolean disposed;
     private String activeScreen = "";
     private String lastCaptchaDataUrl = "";
+    private int lastCaptchaSeq = -1;
+    private String screenTitle = "Jalasiri Works Entry";
     private String lastProgressSignature = "";
     private String lastStatusShown = "";
     private String lastPopupShown = "";
@@ -96,6 +98,7 @@ final class JalasiriPortal extends FrameLayout {
     private EditText deptCaptchaInput;
     private ImageView deptCaptchaImage;
     private ProgressBar deptCaptchaLoading;
+    private TextView deptCaptchaStatus;
     private TextView deptErrorBanner;
     private TextView deptSubmitBtn;
 
@@ -156,23 +159,34 @@ final class JalasiriPortal extends FrameLayout {
     private boolean handedOffWeb;
 
     JalasiriPortal(Context context, boolean dark, Runnable backAction) {
-        this(context, dark, backAction, null, null);
+        this(context, dark, backAction, null, null, "Jalasiri Works Entry");
     }
 
     JalasiriPortal(Context context, boolean dark, Runnable backAction, Runnable openHub) {
-        this(context, dark, backAction, openHub, null);
+        this(context, dark, backAction, openHub, null, "Jalasiri Works Entry");
     }
 
     JalasiriPortal(Context context, boolean dark, Runnable backAction, HubHandoffListener hubHandoff) {
-        this(context, dark, backAction, hubHandoff == null ? null : () -> hubHandoff.onHubReady(null, ""), hubHandoff);
+        this(context, dark, backAction, hubHandoff == null ? null : () -> hubHandoff.onHubReady(null, ""), hubHandoff, "Jalasiri Works Entry");
+    }
+
+    JalasiriPortal(Context context, boolean dark, Runnable backAction, HubHandoffListener hubHandoff, String customTitle) {
+        this(context, dark, backAction, hubHandoff == null ? null : () -> hubHandoff.onHubReady(null, ""), hubHandoff, customTitle);
     }
 
     private JalasiriPortal(Context context, boolean dark, Runnable backAction, Runnable openHub, HubHandoffListener hubHandoff) {
+        this(context, dark, backAction, openHub, hubHandoff, "Jalasiri Works Entry");
+    }
+
+    private JalasiriPortal(Context context, boolean dark, Runnable backAction, Runnable openHub, HubHandoffListener hubHandoff, String customTitle) {
         super(context);
         this.openHub = openHub;
         this.hubHandoff = hubHandoff;
         this.dark = dark;
         this.backAction = backAction;
+        if (customTitle != null && !customTitle.trim().isEmpty()) {
+            this.screenTitle = customTitle.trim();
+        }
         this.navigationScript = readScript(context);
         PortalSession.init(context);
 
@@ -204,7 +218,7 @@ final class JalasiriPortal extends FrameLayout {
         titleCol.setPadding(dp(4), 0, dp(8), 0);
         TextView appSub = text("Demand Register", 12, 0xffd7e5fb, false);
         titleCol.addView(appSub);
-        headerTitle = text("Jalasiri Works Entry", 19, Color.WHITE, true);
+        headerTitle = text(screenTitle, 19, Color.WHITE, true);
         titleCol.addView(headerTitle);
         header.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1));
 
@@ -235,7 +249,7 @@ final class JalasiriPortal extends FrameLayout {
         logoutBtn = text("Logout", 12, ERROR_RED, true);
         logoutBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
         logoutBtn.setBackground(rounded(dark ? 0xff421c19 : 0xfffdecea, dark ? 0xff7b2f28 : 0xfff5c2bd, 12));
-        logoutBtn.setVisibility(View.GONE);
+        logoutBtn.setVisibility(View.VISIBLE);
         logoutBtn.setOnClickListener(v -> confirmLogout());
         LinearLayout.LayoutParams lbp = new LinearLayout.LayoutParams(-2, -2);
         lbp.leftMargin = dp(8);
@@ -281,7 +295,7 @@ final class JalasiriPortal extends FrameLayout {
         lastPopupShown = "";
         awaitingSubmitResult = false;
         pendingAlertMessage = "";
-        logoutBtn.setVisibility(View.GONE);
+        logoutBtn.setVisibility(View.VISIBLE);
         renderConnectingScreen("opening_login", "Logging out safely...");
         portal.loadUrl(PortalSession.LOGOUT_URL);
         mainHandler.postDelayed(() -> PortalSession.clear(getContext(), () -> mainHandler.post(() -> {
@@ -437,6 +451,15 @@ final class JalasiriPortal extends FrameLayout {
                 return true;
             }
 
+            @Override public boolean onShowFileChooser(WebView view, android.webkit.ValueCallback<android.net.Uri[]> callback,
+                                                     WebChromeClient.FileChooserParams params) {
+                if (disposed || !(getContext() instanceof MainActivity)) {
+                    callback.onReceiveValue(null);
+                    return false;
+                }
+                return ((MainActivity) getContext()).openWebFileChooser(callback, params);
+            }
+
             @Override public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
                 if (disposed) {
                     result.cancel();
@@ -528,12 +551,12 @@ final class JalasiriPortal extends FrameLayout {
                     break;
                 case "dept_login":
                     PortalSession.resetFlags(getContext());
-                    logoutBtn.setVisibility(View.GONE);
+                    logoutBtn.setVisibility(View.VISIBLE);
                     onDeptLoginState(state);
                     break;
                 case "otp":
                     PortalSession.resetFlags(getContext());
-                    logoutBtn.setVisibility(View.GONE);
+                    logoutBtn.setVisibility(View.VISIBLE);
                     onOtpState(state);
                     break;
                 case "connecting":
@@ -610,6 +633,9 @@ final class JalasiriPortal extends FrameLayout {
     // ------------------------------------------------------------------
     private void onDeptLoginState(JSONObject state) {
         String captchaDataUrl = state.optString("captchaDataUrl", "");
+        boolean captchaLoading = state.optBoolean("captchaLoading", false);
+        boolean captchaSynced = state.optBoolean("captchaSynced", false);
+        int captchaSeq = state.optInt("captchaSeq", 0);
         String error = state.optString("error", "");
         if (error.isEmpty() && !pendingAlertMessage.isEmpty() && "dept_login".equals(activeScreen)) {
             error = pendingAlertMessage;
@@ -620,7 +646,8 @@ final class JalasiriPortal extends FrameLayout {
             pendingAlertMessage = "";
             activeScreen = "dept_login";
             lastCaptchaDataUrl = "";
-            updateStepChrome(1, "Jalasiri Works Entry");
+            lastCaptchaSeq = -1;
+            updateStepChrome(1, screenTitle);
             bodyContent.removeAllViews();
 
             addOfficialBadge(bodyContent);
@@ -644,7 +671,16 @@ final class JalasiriPortal extends FrameLayout {
             deptPassInput = (EditText) passWrap.getTag();
             card.addView(passWrap, spacedParams(dp(4), dp(12)));
 
-            card.addView(fieldLabel("Security Code (CAPTCHA)"));
+            LinearLayout capHeader = new LinearLayout(getContext());
+            capHeader.setOrientation(LinearLayout.HORIZONTAL);
+            capHeader.setGravity(Gravity.CENTER_VERTICAL);
+            capHeader.addView(fieldLabel("Security Code (CAPTCHA)"), new LinearLayout.LayoutParams(0, -2, 1));
+            deptCaptchaStatus = text("Syncing...", 10, mutedText(), true);
+            deptCaptchaStatus.setPadding(dp(7), dp(2), dp(7), dp(2));
+            deptCaptchaStatus.setBackground(rounded(dark ? 0xff22334d : 0xffeef4fd, 0, 8));
+            capHeader.addView(deptCaptchaStatus);
+            card.addView(capHeader);
+
             LinearLayout capRow = new LinearLayout(getContext());
             capRow.setOrientation(LinearLayout.HORIZONTAL);
             capRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -665,8 +701,14 @@ final class JalasiriPortal extends FrameLayout {
             refreshBtn.setBackground(rounded(dark ? 0xff22334d : 0xffe4eefc, dark ? 0xff3b5b8a : 0xffbfd4f2, 30));
             refreshBtn.setOnClickListener(v -> {
                 lastCaptchaDataUrl = "";
+                lastCaptchaSeq = -1;
                 deptCaptchaLoading.setVisibility(View.VISIBLE);
                 deptCaptchaImage.setVisibility(View.INVISIBLE);
+                if (deptCaptchaStatus != null) {
+                    deptCaptchaStatus.setText("Refreshing...");
+                    deptCaptchaStatus.setTextColor(mutedText());
+                    deptCaptchaStatus.setBackground(rounded(dark ? 0xff22334d : 0xffeef4fd, 0, 8));
+                }
                 deptCaptchaInput.setText("");
                 activeWebView().evaluateJavascript("window.jalasiriActions && window.jalasiriActions.refreshCaptcha()", null);
             });
@@ -683,25 +725,52 @@ final class JalasiriPortal extends FrameLayout {
             deptSubmitBtn.setOnClickListener(v -> submitDeptLogin());
             card.addView(deptSubmitBtn, new LinearLayout.LayoutParams(-1, dp(50)));
 
-            TextView hint = text(openHub == null ? "After OTP verification, GP Monitoring New opens automatically." : "After OTP verification, ePanchayat Site opens automatically.", 12, mutedText(), false);
+            String nextHint = openHub == null
+                    ? "After OTP verification, GP Monitoring New opens automatically."
+                    : "After OTP verification, " + screenTitle + " opens automatically.";
+            TextView hint = text(nextHint, 12, mutedText(), false);
             hint.setGravity(Gravity.CENTER);
             hint.setPadding(dp(8), dp(14), dp(8), 0);
             bodyContent.addView(hint);
             bodyScroll.scrollTo(0, 0);
         }
 
-        if (!captchaDataUrl.isEmpty() && !captchaDataUrl.equals(lastCaptchaDataUrl)) {
+        if (captchaLoading) {
+            deptCaptchaLoading.setVisibility(View.VISIBLE);
+            deptCaptchaImage.setVisibility(View.INVISIBLE);
+            if (deptCaptchaStatus != null) {
+                deptCaptchaStatus.setText("Syncing...");
+                deptCaptchaStatus.setTextColor(mutedText());
+                deptCaptchaStatus.setBackground(rounded(dark ? 0xff22334d : 0xffeef4fd, 0, 8));
+            }
+        } else if (!captchaDataUrl.isEmpty() && (!captchaDataUrl.equals(lastCaptchaDataUrl) || captchaSeq != lastCaptchaSeq)) {
             Bitmap bmp = decodeDataUrl(captchaDataUrl);
             if (bmp != null) {
                 lastCaptchaDataUrl = captchaDataUrl;
+                lastCaptchaSeq = captchaSeq;
                 deptCaptchaImage.setImageBitmap(bmp);
                 deptCaptchaImage.setVisibility(View.VISIBLE);
                 deptCaptchaLoading.setVisibility(View.GONE);
+                if (deptCaptchaStatus != null) {
+                    deptCaptchaStatus.setText(captchaSynced ? "● Synced" : "Ready");
+                    deptCaptchaStatus.setTextColor(captchaSynced ? SUCCESS_GREEN : OFFICIAL_BLUE);
+                    deptCaptchaStatus.setBackground(rounded(captchaSynced ? 0xffe4f5ec : 0xffeef4fd, 0, 8));
+                }
+            }
+        } else if (!captchaLoading && captchaDataUrl.isEmpty()) {
+            deptCaptchaLoading.setVisibility(View.GONE);
+            if (deptCaptchaStatus != null) {
+                deptCaptchaStatus.setText("Tap ↻ to retry");
+                deptCaptchaStatus.setTextColor(ERROR_RED);
+                deptCaptchaStatus.setBackground(rounded(0xfffdecea, 0, 8));
             }
         }
         if (!error.isEmpty()) {
             showBanner(deptErrorBanner, error, true);
             setBusyButton(deptSubmitBtn, true, "Generate OTP to Login");
+            if (error.toLowerCase().contains("captcha") && deptCaptchaInput != null) {
+                deptCaptchaInput.setText("");
+            }
         } else if (state.optBoolean("hasExtraControls", false)) {
             showBanner(deptErrorBanner, "Additional login field detected on the portal. Tap 'Open Web Page' above to verify.", false);
         }

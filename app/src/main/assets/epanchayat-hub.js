@@ -62,6 +62,52 @@
         return document;
     }
 
+    function getLoginModal() {
+        return document.getElementById('myModal') || null;
+    }
+
+    function modalEl(id) {
+        const modal = getLoginModal();
+        if (modal) {
+            const inside = modal.querySelector('#' + id);
+            if (inside) return inside;
+        }
+        return document.getElementById(id);
+    }
+
+    let captchaSyncStarted = false;
+    let captchaSynced = false;
+    let captchaLoading = false;
+    let captchaSeq = 0;
+
+    function syncLiveCaptcha(force) {
+        const img = modalEl('img1');
+        if (!img) return;
+        if (!force && captchaSyncStarted) return;
+        captchaSyncStarted = true;
+        captchaSynced = false;
+        captchaLoading = true;
+        captchaSeq++;
+        const seq = captchaSeq;
+        const finishSync = ok => {
+            if (seq !== captchaSeq) return;
+            captchaLoading = false;
+            captchaSynced = !!ok;
+            scheduleEmit(20);
+        };
+        img.onload = () => finishSync(img.naturalWidth > 0 && img.naturalHeight > 0);
+        img.onerror = () => finishSync(false);
+        const btn = document.querySelector('#myModal button.fa-refresh, #myModal button[onclick*="refreshcaptcha" i], #myModal a[onclick*="refreshcaptcha" i]');
+        if (force && btn) btn.click();
+        else img.src = 'CaptchaServlet?t=' + Date.now() + '_' + seq;
+        setTimeout(() => {
+            if (seq === captchaSeq && captchaLoading) {
+                finishSync(img.complete && img.naturalWidth > 0);
+            }
+        }, 12000);
+        scheduleEmit(10);
+    }
+
     function getCaptchaDataUrl(img) {
         if (!img || !img.complete || img.naturalWidth === 0 || img.naturalHeight === 0) return '';
         try {
@@ -81,8 +127,20 @@
     function watchCaptchaImage(img) {
         if (!img || img.epHubWatched) return;
         img.epHubWatched = true;
-        img.addEventListener('load', () => scheduleEmit(50));
-        img.addEventListener('error', () => scheduleEmit(200));
+        img.addEventListener('load', () => {
+            if (captchaLoading && img.naturalWidth > 0) {
+                captchaLoading = false;
+                captchaSynced = true;
+            }
+            scheduleEmit(40);
+        });
+        img.addEventListener('error', () => {
+            if (captchaLoading) {
+                captchaLoading = false;
+                captchaSynced = false;
+            }
+            scheduleEmit(120);
+        });
     }
 
     function findErrorText(container) {
@@ -177,19 +235,32 @@
 
     // ---- 2. Department Login (epanchayat.telangana.gov.in/cs #myModal) ----
     function detectDeptLogin() {
-        const pwd = document.getElementById('npwd');
-        const user = document.getElementById('userId');
-        const cp = document.getElementById('cp');
-        const img = document.getElementById('img1');
+        const pwd = modalEl('npwd');
+        const user = modalEl('userId');
+        const cp = modalEl('cp');
+        const img = modalEl('img1');
         if (!pwd || !user || !cp || !visible(pwd)) return null;
-        if (img) watchCaptchaImage(img);
-        const modal = document.getElementById('myModal') || pwd.closest('form') || document.body;
-        const pvals = document.getElementById('pvals');
+        if (img) {
+            watchCaptchaImage(img);
+            if (!captchaSyncStarted) {
+                if (document.readyState === 'complete') {
+                    setTimeout(() => syncLiveCaptcha(false), 350);
+                } else {
+                    window.addEventListener('load', () => setTimeout(() => syncLiveCaptcha(false), 350), { once: true });
+                    setTimeout(() => { if (!captchaSyncStarted) syncLiveCaptcha(false); }, 1800);
+                }
+            }
+        }
+        const modal = getLoginModal() || pwd.closest('form') || document.body;
+        const pvals = modalEl('pvals');
         const pv = pvals && visible(pvals) ? cleanText(pvals.textContent) : '';
         return {
             screen: 'dept_login',
             username: user.value || '',
-            captchaDataUrl: getCaptchaDataUrl(img),
+            captchaDataUrl: captchaSynced ? getCaptchaDataUrl(img) : '',
+            captchaLoading: !captchaSynced && (captchaLoading || !captchaSyncStarted),
+            captchaSeq,
+            captchaSynced,
             error: pv || findErrorText(modal),
             url: location.href
         };
@@ -669,21 +740,14 @@
 
     window.epHubActions = {
         refreshCaptcha() {
-            const btn = document.querySelector('#myModal button.fa-refresh, button[onclick*="refreshcaptcha" i], a[onclick*="refreshcaptcha" i]');
-            if (btn) btn.click();
-            else if (typeof window.refreshcaptcha === 'function') window.refreshcaptcha();
-            else {
-                const img = document.getElementById('img1');
-                if (img && img.src) img.src = img.src.split('?')[0] + '?t=' + Date.now();
-            }
-            scheduleEmit(400);
+            syncLiveCaptcha(true);
         },
 
         submitDeptLogin(user, pass, captcha) {
-            const userEl = document.getElementById('userId');
-            const passEl = document.getElementById('npwd');
-            const capEl = document.getElementById('cp');
-            const submit = document.getElementById('submit1');
+            const userEl = modalEl('userId');
+            const passEl = modalEl('npwd');
+            const capEl = modalEl('cp');
+            const submit = modalEl('submit1');
             if (!userEl || !passEl || !submit) return false;
             userEl.value = user || ''; dispatchInputEvents(userEl);
             passEl.value = pass || ''; dispatchInputEvents(passEl);
