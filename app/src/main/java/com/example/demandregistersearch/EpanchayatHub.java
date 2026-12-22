@@ -100,7 +100,7 @@ final class EpanchayatHub extends FrameLayout {
     private boolean restartingLogin;
     private boolean citizenServicesMode;
     private boolean autoOpenedHouseTax;
-    private boolean autoOpenedCitizenServices;
+    private boolean waitingForCitizenMenu;
     private String activeScreen = "";
     private String lastCaptchaUrl = "";
     private int lastCaptchaSeq = -1;
@@ -444,6 +444,10 @@ final class EpanchayatHub extends FrameLayout {
     }
 
     private void goToHubHome() {
+        if (citizenServicesMode) {
+            if (backAction != null) backAction.run();
+            return;
+        }
         navigationId++;
         showingCachedMenu = false;
         pageTitles.clear();
@@ -687,7 +691,12 @@ final class EpanchayatHub extends FrameLayout {
             String screen = s.optString("screen", "");
             if (screen.isEmpty() || s.optInt("navigationId", 0) != navigationId) return;
             if (showingCachedMenu && !screen.equals("dept_login") && !screen.equals("otp")) return;
-            if (!"connecting".equals(screen)) mainHandler.removeCallbacks(loadTimeout);
+            // The portal emits hub/menu snapshots repeatedly while its frames load.
+            if (citizenServicesMode && "hub_home".equals(screen) && autoOpenedHouseTax) return;
+            if (citizenServicesMode && pageUrls.isEmpty()
+                    && ("native_page".equals(screen) || "page_view".equals(screen))) return;
+            if (!"connecting".equals(screen) && !(citizenServicesMode && "module_menu".equals(screen)))
+                mainHandler.removeCallbacks(loadTimeout);
             switch (screen) {
                 case "dept_login":
                 case "otp":
@@ -965,7 +974,8 @@ final class EpanchayatHub extends FrameLayout {
         if (webVisible) toggleWeb(false);
         openedModuleLabel = "";
         lastHubState = s;
-        if (citizenServicesMode && !autoOpenedHouseTax) {
+        if (citizenServicesMode) {
+            if (autoOpenedHouseTax) return;
             JSONArray mods = s.optJSONArray("modules");
             if (mods != null) {
                 for (int i = 0; i < mods.length(); i++) {
@@ -973,17 +983,19 @@ final class EpanchayatHub extends FrameLayout {
                     if (m == null) continue;
                     String label = m.optString("label", "").trim().toLowerCase();
                     if (label.equals("house tax")) {
-                        autoOpenedHouseTax = true;
                         openedModuleLabel = "Citizen Services";
                         int formIdx = m.optInt("formIndex", -1);
                         String actionUrl = EpanchayatNavHelper.resolveSafeUrl(HOME_URL, m.optString("action", ""));
                         if (formIdx >= 0) {
+                            autoOpenedHouseTax = true;
                             renderConnecting("Opening Citizen Services...");
                             mainHandler.postDelayed(() -> {
                                 if (!disposed) triggerForm(formIdx);
                             }, 200);
                             return;
                         } else if (!actionUrl.isEmpty()) {
+                            autoOpenedHouseTax = true;
+                            mainHandler.postDelayed(loadTimeout, 25000);
                             renderConnecting("Opening Citizen Services...");
                             web.loadUrl(actionUrl);
                             return;
@@ -991,6 +1003,8 @@ final class EpanchayatHub extends FrameLayout {
                     }
                 }
             }
+            renderError("The portal has not provided the House Tax module containing Citizen Services.");
+            return;
         }
         activeScreen = "hub_home";
         menuStack.clear();
@@ -1264,19 +1278,25 @@ final class EpanchayatHub extends FrameLayout {
         JSONArray items = s.optJSONArray("items");
         if (items == null || items.length() == 0) return;
 
-        if (citizenServicesMode && !autoOpenedCitizenServices) {
-            JSONObject citizenNode = findMenuNodeByTitle(items, "citizen services");
-            if (citizenNode != null) {
-                JSONArray citizenItems = citizenNode.optJSONArray("children");
-                if (citizenItems != null && citizenItems.length() > 0) {
-                    autoOpenedCitizenServices = true;
-                    modTitle = citizenNode.optString("label", "Citizen Services");
-                    items = citizenItems;
+        if (citizenServicesMode) {
+            JSONObject citizenNode = EpanchayatNavHelper.citizenFolder(items);
+            if (citizenNode == null) {
+                if (menuStack.isEmpty() && !"error".equals(activeScreen)) {
+                    renderConnecting("Waiting for the Citizen Services menu…");
+                    if (!waitingForCitizenMenu) {
+                        waitingForCitizenMenu = true;
+                        mainHandler.removeCallbacks(loadTimeout);
+                        mainHandler.postDelayed(loadTimeout, 25000);
+                    }
                 }
+                return;
             }
+            waitingForCitizenMenu = false;
+            mainHandler.removeCallbacks(loadTimeout);
+            modTitle = citizenNode.optString("label");
+            items = citizenNode.optJSONArray("children");
         }
-
-        lastDashboard = s.optJSONObject("dashboard");
+        lastDashboard = citizenServicesMode ? null : s.optJSONObject("dashboard");
         if (!modTitle.equals(currentModuleTitle) || !url.equals(currentMenuUrl) || menuStack.isEmpty()) {
             currentModuleTitle = modTitle;
             currentMenuUrl = url;
@@ -1310,28 +1330,12 @@ final class EpanchayatHub extends FrameLayout {
         renderCurrentMenuFrame();
     }
 
-    private static JSONObject findMenuNodeByTitle(JSONArray items, String targetLower) {
-        if (items == null) return null;
-        for (int i = 0; i < items.length(); i++) {
-            JSONObject node = items.optJSONObject(i);
-            if (node == null) continue;
-            String label = node.optString("label", "").trim().toLowerCase().replaceAll("\\s+", " ");
-            if (label.equals(targetLower) || label.contains(targetLower)) {
-                JSONArray children = node.optJSONArray("children");
-                if (children != null && children.length() > 0) return node;
-            }
-            JSONObject nested = findMenuNodeByTitle(node.optJSONArray("children"), targetLower);
-            if (nested != null) return nested;
-        }
-        return null;
-    }
-
     private void addBreadcrumbs(LinearLayout parent) {
         HorizontalScrollView scroll = new HorizontalScrollView(getContext());
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout trail = new LinearLayout(getContext());
         scroll.addView(trail);
-        addCrumb(trail, "Hub", this::goToHubHome);
+        if (!citizenServicesMode) addCrumb(trail, "Hub", this::goToHubHome);
         java.util.Iterator<MenuFrame> frames = menuStack.descendingIterator();
         int depth = 0;
         while (frames.hasNext()) {
@@ -1695,6 +1699,9 @@ final class EpanchayatHub extends FrameLayout {
         TextView retry = primaryBtn("Retry");
         retry.setOnClickListener(v -> {
             if (!pageUrls.isEmpty()) { showPageAt(pageUrls.size() - 1); return; }
+            autoOpenedHouseTax = false;
+            waitingForCitizenMenu = false;
+            showingCachedMenu = false;
             activeScreen = "";
             renderConnecting("Connecting to Telangana ePanchayat...");
             mainHandler.postDelayed(loadTimeout, 25000);

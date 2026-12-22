@@ -1,10 +1,28 @@
 package com.example.demandregistersearch;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.net.URI;
 import java.util.Locale;
 
 final class EpanchayatNavHelper {
     private EpanchayatNavHelper() {}
+
+    static JSONObject citizenFolder(JSONArray nodes) {
+        if (nodes == null) return null;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject node = nodes.optJSONObject(i);
+            if (node == null) continue;
+            JSONArray children = node.optJSONArray("children");
+            if (children == null || children.length() == 0) continue;
+            String label = node.optString("label").toLowerCase(Locale.ROOT).replaceAll("[^a-z]", "");
+            if ("citizenservices".equals(label) || "citizenservice".equals(label)) return node;
+            JSONObject nested = citizenFolder(children);
+            if (nested != null) return nested;
+        }
+        return null;
+    }
 
     static boolean requiresSecondaryLogin(String label) {
         if (label == null) return false;
