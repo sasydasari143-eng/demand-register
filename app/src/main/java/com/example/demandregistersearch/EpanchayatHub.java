@@ -1543,15 +1543,14 @@ final class EpanchayatHub extends FrameLayout {
                 badge.setBackground(rounded(0xffe3eefc, 0, 8));
                 top.addView(badge);
             }
-            tile.addView(top);
-
-            View gap = new View(getContext());
-            tile.addView(gap, new LinearLayout.LayoutParams(1, 0, 1));
+            tile.addView(top, new LinearLayout.LayoutParams(-1, -2));
 
             TextView tv = text(label, 13, primaryText(), true);
-                tile.addView(tv);
+            LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(-1, -2);
+            titleParams.topMargin = dp(6);
+            tile.addView(tv, titleParams);
 
-            tile.setMinimumHeight(dp(96));
+            tile.setMinimumHeight(dp(64));
             tile.setOnClickListener(v -> {
                 if (childCount > 0) {
                     searchQuery = "";
