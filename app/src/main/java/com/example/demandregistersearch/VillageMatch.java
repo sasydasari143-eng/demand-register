@@ -52,6 +52,15 @@ final class VillageMatch {
 
     static String token(String id, String name) { return id + "\n" + name; }
 
+    // Registration villages may have a different official name from their GP.
+    static String registrationVillage(Map<String,String> villages, String profile, String saved) {
+        for (Map.Entry<String,String> village : villages.entrySet()) {
+            if (token(village.getKey(), village.getValue()).equals(saved)) return village.getKey();
+        }
+        Map<String,String> matches = candidates(villages, profile);
+        return matches.size() == 1 ? matches.keySet().iterator().next() : null;
+    }
+
     static String resolve(Map<String,String> options, String profile, String saved) throws IOException {
         Map<String,String> matches = candidates(options, profile);
         if (matches.isEmpty()) throw new IOException("ఈ మండలంలో సరిపోలిన గ్రామం లేదు: " + profile);

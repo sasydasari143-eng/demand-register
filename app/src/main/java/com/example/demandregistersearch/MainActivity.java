@@ -1799,17 +1799,13 @@ public class MainActivity extends Activity {
     }
 
     private String mappedVillage(LandUnitRates source, String scope, String gp) {
-        try {
-            String saved = savedGp("registration", scope);
-            if (saved.isEmpty()) {
-                String oldId = prefs.getString("land_village:" + scope, "");
-                String oldName = prefs.getString("land_name:" + scope, "");
-                saved = VillageMatch.token(oldId, oldName);
-            }
-            return VillageMatch.resolve(source.villages, gp, saved);
-        } catch (java.io.IOException unresolved) {
-            return null;
+        String saved = savedGp("registration", scope);
+        if (saved.isEmpty()) {
+            String oldId = prefs.getString("land_village:" + scope, "");
+            String oldName = prefs.getString("land_name:" + scope, "");
+            saved = VillageMatch.token(oldId, oldName);
         }
+        return VillageMatch.registrationVillage(source.villages, gp, saved);
     }
 
     private java.util.concurrent.CompletableFuture<List<String[]>> fetchLandRows(LandUnitRates source, String id) {
@@ -1850,14 +1846,18 @@ public class MainActivity extends Activity {
             if (error != null) { landError(status, error); return; }
             String id = mappedVillage(source, scope, gp);
             Map<String,String> matches = VillageMatch.candidates(source.villages, gp);
-            if (matches.size() > 1) {
-                Runnable choose = () -> chooseGp(matches, "registration", scope, () -> openLandRates(false));
-                addMenuItem(actionSlot, "సరిపోలిన గ్రామాలు / Select village", choose);
-                if (id == null) choose.run();
-            }
-            if (id == null) {
-                status.setText(matches.isEmpty() ? "ఈ మండలంలో సరిపోలిన గ్రామం లేదు: " + gp : "సరైన గ్రామాన్ని ఎంచుకోండి.");
-                return;
+            if (matches.isEmpty() || matches.size() > 1 || !matches.containsKey(id)) {
+                Map<String,String> choices = matches.isEmpty() || (id != null && !matches.containsKey(id))
+                        ? source.villages : matches;
+                Runnable choose = () -> chooseGp(choices, "registration", scope, () -> openLandRates(false));
+                addMenuItem(actionSlot, "రెవెన్యూ గ్రామాన్ని ఎంచుకోండి / Select revenue village", choose);
+                if (id == null) {
+                    status.setText(matches.isEmpty()
+                            ? "జీపీ పేరు సరిపోలలేదు. ఈ మండలంలోని రెవెన్యూ గ్రామాన్ని ఎంచుకోండి."
+                            : "సరైన రెవెన్యూ గ్రామాన్ని ఎంచుకోండి.");
+                    choose.run();
+                    return;
+                }
             }
             fetchLandRows(source, id).whenComplete((rows, failure) -> runOnUiThread(() -> {
                 if (isDestroyed() || screen != currentScreenView || !scope.equals(tlrProfile())) return;
