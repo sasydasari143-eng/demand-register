@@ -1779,7 +1779,7 @@ public class MainActivity extends Activity {
     private void prepareLandRates(boolean refresh) {
         String scope = tlrProfile();
         long now = android.os.SystemClock.elapsedRealtime();
-        if (!refresh && scope.equals(landScope) && landSource != null && now - landStarted < 3600000) return;
+        if (!refresh && scope.equals(landScope) && landSource != null && !landSource.isCompletedExceptionally() && now - landStarted < 3600000) return;
         landScope = scope;
         landStarted = now;
         landRows = null;
@@ -1809,7 +1809,7 @@ public class MainActivity extends Activity {
     }
 
     private java.util.concurrent.CompletableFuture<List<String[]>> fetchLandRows(LandUnitRates source, String id) {
-        if (id.equals(landVillage) && landRows != null) return landRows;
+        if (id.equals(landVillage) && landRows != null && !landRows.isCompletedExceptionally()) return landRows;
         landVillage = id;
         landFetched = 0;
         landRows = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
@@ -1833,6 +1833,7 @@ public class MainActivity extends Activity {
             return;
         }
         addMenuItem(panel, "రిఫ్రెష్ / Refresh", () -> openLandRates(true));
+        addMenuItem(panel, "అధికారిక వెబ్‌సైట్ / Official portal", () -> openReleaseLink(LandUnitRates.HOME + "getDistrictList.htm"));
         LinearLayout actionSlot = new LinearLayout(this);
         actionSlot.setOrientation(LinearLayout.VERTICAL);
         panel.addView(actionSlot);
