@@ -1073,7 +1073,6 @@ public class MainActivity extends Activity {
         String[] names = {"Trade License (TLR)", "Mutation Report", "Layout Report", "House Tax Assessment",
                 "Building Permission", "EPMIS Report", "House Tax Assessee Details", "Jalasiri Works Entry"};
         panel.setPadding(dp(7), dp(4), dp(7), dp(12));
-        addActionTile(panel, "ePanchayat Site", R.drawable.report_epmis, () -> showMenu(MenuSection.EPANCHAYAT_SITE));
         addActionTile(panel, "Citizen Services / సిటిజన్ సర్వీసెస్", R.drawable.report_person, () -> showMenu(MenuSection.CITIZEN_SERVICES));
         for (int i = 0; i < sections.length; i++) {
             MenuSection section = sections[i];
