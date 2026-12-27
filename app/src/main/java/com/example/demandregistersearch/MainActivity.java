@@ -1073,7 +1073,6 @@ public class MainActivity extends Activity {
         String[] names = {"Trade License (TLR)", "Mutation Report", "Layout Report", "House Tax Assessment",
                 "Building Permission", "EPMIS Report", "House Tax Assessee Details", "Jalasiri Works Entry"};
         panel.setPadding(dp(7), dp(4), dp(7), dp(12));
-        addActionTile(panel, "ePanchayat Site", R.drawable.report_epmis, () -> showMenu(MenuSection.EPANCHAYAT_SITE));
         addActionTile(panel, "Citizen Services / సిటిజన్ సర్వీసెస్", R.drawable.report_person, () -> showMenu(MenuSection.CITIZEN_SERVICES));
         for (int i = 0; i < sections.length; i++) {
             MenuSection section = sections[i];
@@ -1779,7 +1778,7 @@ public class MainActivity extends Activity {
     private void prepareLandRates(boolean refresh) {
         String scope = tlrProfile();
         long now = android.os.SystemClock.elapsedRealtime();
-        if (!refresh && scope.equals(landScope) && landSource != null && now - landStarted < 3600000) return;
+        if (!refresh && scope.equals(landScope) && landSource != null && !landSource.isCompletedExceptionally() && now - landStarted < 3600000) return;
         landScope = scope;
         landStarted = now;
         landRows = null;
@@ -1809,7 +1808,7 @@ public class MainActivity extends Activity {
     }
 
     private java.util.concurrent.CompletableFuture<List<String[]>> fetchLandRows(LandUnitRates source, String id) {
-        if (id.equals(landVillage) && landRows != null) return landRows;
+        if (id.equals(landVillage) && landRows != null && !landRows.isCompletedExceptionally()) return landRows;
         landVillage = id;
         landFetched = 0;
         landRows = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
@@ -1833,6 +1832,7 @@ public class MainActivity extends Activity {
             return;
         }
         addMenuItem(panel, "రిఫ్రెష్ / Refresh", () -> openLandRates(true));
+        addMenuItem(panel, "అధికారిక వెబ్‌సైట్ / Official portal", () -> openReleaseLink(LandUnitRates.HOME + "getDistrictList.htm"));
         LinearLayout actionSlot = new LinearLayout(this);
         actionSlot.setOrientation(LinearLayout.VERTICAL);
         panel.addView(actionSlot);

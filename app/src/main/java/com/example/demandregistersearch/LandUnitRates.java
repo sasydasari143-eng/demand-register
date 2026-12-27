@@ -4,6 +4,7 @@ import android.util.Base64;
 import org.json.JSONObject;
 import org.jsoup.Connection;
 import org.jsoup.Jsoup;
+import org.jsoup.HttpStatusException;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
@@ -13,28 +14,68 @@ import java.util.*;
 
 final class LandUnitRates {
     static final String HOME = "https://registration.telangana.gov.in/UnitRateMV/";
-    final Connection session = Jsoup.newSession().timeout(20000).followRedirects(false);
+    private static final String FORM = "getDistrictList.htm";
+    final Connection session;
+    private final String home;
     final Map<String,String> villages;
     final String district, mandal, districtId, mandalId;
     final Map<String,String> form;
 
     LandUnitRates(String district, String mandal) throws IOException {
-        Document page = session.newRequest().url(HOME + "getDistrictList.htm").get();
+        this(district, mandal, HOME);
+    }
+
+    // Alternate base is used only by local HTTP regression tests.
+    LandUnitRates(String district, String mandal, String home) throws IOException {
+        this.home = home;
+        Area area;
+        try {
+            area = loadArea(district, mandal, home);
+        } catch (HttpStatusException e) {
+            if (e.getStatusCode() != 404) throw e;
+            // Reopen the official form with a fresh cookie session once.
+            area = loadArea(district, mandal, home);
+        }
+        session = area.session;
+        districtId = area.districtId;
+        mandalId = area.mandalId;
+        this.district = area.district;
+        this.mandal = area.mandal;
+        villages = area.villages;
+        form = area.form;
+    }
+
+    private static final class Area {
+        Connection session;
+        String districtId, mandalId, district, mandal;
+        Map<String,String> villages, form;
+    }
+
+    private static Area loadArea(String district, String mandal, String home) throws IOException {
+        Area a = new Area();
+        a.session = Jsoup.newSession().timeout(20000).followRedirects(false);
+        Document page = a.session.newRequest().url(home + FORM).get();
         Map<String,String> districts = new LinkedHashMap<>();
         for (Element o : page.select("#districtCode option[value]"))
             if (!o.val().isEmpty()) districts.put(o.val(), o.text());
-        districtId = required(districts, district, "జిల్లా");
-        this.district = districts.get(districtId);
-        Map<String,String> mandals = list("getMandalListByDistCode", "districtcode", districtId);
-        mandalId = required(mandals, mandal, "మండలం");
-        this.mandal = mandals.get(mandalId);
-        villages = list("getVillageListByDistCode", "districtcode", districtId, "mandalcode", mandalId, "sType", "U");
-        form = new LinkedHashMap<>();
-        for (Element field : page.select("#form_id input[type=hidden][name]")) form.put(field.attr("name"), field.val());
+        a.districtId = required(districts, district, "జిల్లా");
+        a.district = districts.get(a.districtId);
+        Map<String,String> mandals = list(a.session, home, "getMandalListByDistCode", "districtcode", a.districtId);
+        a.mandalId = required(mandals, mandal, "మండలం");
+        a.mandal = mandals.get(a.mandalId);
+        a.villages = list(a.session, home, "getVillageListByDistCode", "districtcode", a.districtId, "mandalcode", a.mandalId, "sType", "U");
+        a.form = new LinkedHashMap<>();
+        for (Element field : page.select("#form_id input[type=hidden][name]")) a.form.put(field.attr("name"), field.val());
+        return a;
     }
 
-    private Map<String,String> list(String path, String... parameters) throws IOException {
-        String body = session.newRequest().url(HOME + path).data(parameters).ignoreContentType(true).execute().body();
+    private static Map<String,String> list(Connection session, String home, String path, String... parameters) throws IOException {
+        // The official form calls these endpoints using same-origin jQuery AJAX GET.
+        String body = session.newRequest().url(home + path).method(Connection.Method.GET)
+                .referrer(home + FORM)
+                .header("X-Requested-With", "XMLHttpRequest")
+                .header("Accept", "*/*")
+                .data(parameters).ignoreContentType(true).execute().body();
         Map<String,String> items = new LinkedHashMap<>();
         for (String option : body.split("##")) {
             if (option.trim().isEmpty()) continue;
@@ -78,7 +119,7 @@ final class LandUnitRates {
         data.put("vlgName", village);
         String json = new JSONObject(data).toString();
         data.put("encodestr", Base64.encodeToString(json.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
-        Document report = session.newRequest().url(HOME + "unitRateMV").referrer(HOME + "getDistrictList.htm").data(data).post();
+        Document report = session.newRequest().url(home + "unitRateMV").referrer(home + FORM).data(data).post();
         return rows(report, district, mandal, village);
     }
 
