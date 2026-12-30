@@ -3045,13 +3045,17 @@ public class MainActivity extends Activity {
         }
     }
 
-    private ReportData makeDemandExport(String title, List<JSONObject> records) {
-        ReportData report = new ReportData(title, "Serial No.", "House No.", "Owner Name",
-                "House Tax", "Arrears", "Demand Total", "Amount Paid", "Receipt No.");
+    private ReportData makeDemandExport(String title, List<JSONObject> records, boolean paidReport) {
+        ReportData report = new ReportData(title, "Serial No.", "House No.", "Assessment No.",
+                "Owner Name", "Demand Type", "Arrears", "Current Demand",
+                paidReport ? "Paid Amount (Total)" : "Unpaid Amount (Total)");
         for (JSONObject record : records) {
-            report.add(serialNumber(record), houseNumber(record), ownerName(record), houseTax(record),
-                    recordField(record, "Arrears"), formatMoney(unpaidAmount(record)), reportAmount(record),
-                    recordField(record, "Receipt No.", "Receipt Number", "Receipt Book Number"));
+            String asmt = assessmentNumber(record);
+            report.add(serialNumber(record), houseNumber(record), asmt.isEmpty() ? "—" : asmt,
+                    ownerName(record), DemandPaymentLogic.rowDemandType(record),
+                    formatMoney(DemandPaymentLogic.arrearsAmount(record)),
+                    formatMoney(DemandPaymentLogic.currentDemandAmount(record)),
+                    formatMoney(unpaidAmount(record)));
         }
         return report;
     }
@@ -3063,7 +3067,7 @@ public class MainActivity extends Activity {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.addView(exportButtons(makeDemandExport(
-                demandType + (paidReport ? " Paid" : " Unpaid") + " Duplicate Records", records)));
+                demandType + (paidReport ? " Paid" : " Unpaid") + " Duplicate Records", records, paidReport)));
         panel.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         return panel;
     }
@@ -4257,8 +4261,8 @@ public class MainActivity extends Activity {
                     data.put("sourceWorkbook",book.name);
                     data.put("demandType",demandType);
                     data.put("searchSubstrings",buildFirestoreSearchSubstrings(fields));
-                    data.put("houseNumberNormalized",normalizeHouseNumber(recordField(row,"House Number","House No","H.No","Door No")));
-                    data.put("ownerNameNormalized",normalizeIdentityPart(recordField(row,"Owner Name","Name")));
+                    data.put("houseNumberNormalized",normalizeHouseNumber(houseNumber(row)));
+                    data.put("ownerNameNormalized",normalizeIdentityPart(ownerName(row)));
                     data.put("sourceRow",sourceRow);
                     data.put("sourceSheet",sourceSheet);
                     data.put("createdBy",previous==null?firebaseAuth.getCurrentUser().getEmail():previous.getString("createdBy"));
@@ -5114,31 +5118,18 @@ public class MainActivity extends Activity {
     }
 
     private String normalizeHouseNumber(String value){
-        if(value==null) return "";
-        return value.replace('\u00A0',' ').replace('\u2013','-').replace('\u2014','-').trim()
-                .toLowerCase(Locale.ROOT).replaceAll("\\s*([-/.])\\s*","$1").replaceAll("\\s+","");
+        return DemandPaymentLogic.normalizeHouseNumber(value);
     }
 
     private String recordField(JSONObject record, String... wantedHeaders) {
-        for (String wanted : wantedHeaders) {
-            String key = normalizedHeader(wanted);
-            java.util.Iterator<String> keys = record.keys();
-            while (keys.hasNext()) {
-                String actual = keys.next();
-                if (normalizedHeader(actual).equals(key)) {
-                    String value = record.optString(actual, "").trim();
-                    if (!value.isEmpty()) return value;
-                }
-            }
-        }
-        return "";
+        return DemandPaymentLogic.recordField(record, wantedHeaders);
     }
 
     private String recordIdentity(Book book, JSONObject record) {
-        String house = recordField(record, "House Number", "House No", "H.No", "Door No");
-        String owner = recordField(record, "Owner Name", "Name");
+        String house = houseNumber(record);
+        String owner = ownerName(record);
         if (!house.isEmpty() && !owner.isEmpty()) return "person|" + normalizeHouseNumber(house) + "|" + normalizeIdentityPart(owner);
-        String assessment = recordField(record, "ASMTNo", "Assessment No");
+        String assessment = assessmentNumber(record);
         if (!assessment.isEmpty()) return "assessment|" + normalizeIdentityPart(assessment) + "|" + normalizeIdentityPart(house);
         String source = record.optString("_sourceWorkbook", book.name).trim().toLowerCase(Locale.ROOT);
         String sheet = record.optString("_sheet", "0");
@@ -5311,156 +5302,94 @@ public class MainActivity extends Activity {
     }
 
     private void showDemandReport(boolean paidReport) {
-        LinearLayout panel = openReportPage(paidReport ? "Paid List Report" : "Unpaid List Report",
-                () -> showMenu(MenuSection.REPORTS));
-        panel.addView(label("రిపోర్ట్ కోసం డిమాండ్ రకాన్ని ఎంచుకోండి", 15, 0xff526258, false));
-        addMenuItem(panel, "Online Demand", () -> loadFirestoreDemandReport(paidReport, "Online"));
-        addMenuItem(panel, "Offline Demand", () -> loadFirestoreDemandReport(paidReport, "Offline"));
+        loadFirestoreDemandReport(paidReport, DemandPaymentLogic.FILTER_ALL, false);
     }
 
-    private final android.util.LruCache<List<Object>, PreparedDemandReport> preparedDemandReports =
-            new android.util.LruCache<>(2);
-
-    private static final class PreparedDemandReport {
-        final ArrayList<SearchHit> rows;
-        final double total;
-        final double recordedTotal;
-        final Book book;
-        final ArrayList<ArrayList<JSONObject>> duplicates;
-
-        PreparedDemandReport(ArrayList<SearchHit> rows, double total, double recordedTotal, Book book,
-                ArrayList<ArrayList<JSONObject>> duplicates) {
-            this.rows = rows;
-            this.total = total;
-            this.recordedTotal = recordedTotal;
-            this.book = book;
-            this.duplicates = duplicates;
-        }
+    private void loadFirestoreDemandReport(boolean paidReport, String filter) {
+        loadFirestoreDemandReport(paidReport, filter, false);
     }
 
-    private void loadFirestoreDemandReport(boolean paidReport, String demandType) {
-        loadFirestoreDemandReport(paidReport, demandType, false);
-    }
-
-    private void loadFirestoreDemandReport(boolean paidReport, String demandType, boolean forceSync) {
+    private void loadFirestoreDemandReport(boolean paidReport, String rawFilter, boolean forceSync) {
+        String filter = DemandPaymentLogic.normalizeFilter(rawFilter);
         if (!firebaseConfigured || firebaseAuth == null || cloudDb == null) {
             showFirebaseSetupMessage();
             return;
         }
         if (firebaseAuth.getCurrentUser() == null) {
             pendingDemandReport = paidReport;
-            pendingDemandReportType = demandType;
+            pendingDemandReportType = filter;
             showCloudLoginDialog();
             return;
         }
 
         String path = firestoreRecordsPath();
         android.util.AtomicFile file = firebaseReportCache(path, "demand-report-");
-        List<Object> reportKey = Arrays.asList(file.getBaseFile(), demandType, paidReport);
-        if (!forceSync) {
-            PreparedDemandReport prepared = preparedDemandReports.get(reportKey);
-            if (prepared != null) {
-                showPreparedDemandReport(paidReport, demandType, prepared, "Showing saved data from this phone.");
-                return;
-            }
+        if (!forceSync && file.getBaseFile().equals(reportSnapshotFile) && reportSnapshot != null) {
+            showDemandReportScreen(paidReport, filter, reportSnapshot,
+                    "ఫోన్‌లో సేవ్ అయిన డేటా నుండి చూపిస్తున్నాం · ఫిల్టర్లు లోకల్‌గా పనిచేస్తాయి.");
+            return;
         }
 
-        String title = demandType + (paidReport ? " Paid List" : " Unpaid List");
-        LinearLayout panel = openReportPage(title, () -> showDemandReport(paidReport));
+        String title = paidReport ? "Paid List Report" : "Unpaid List Report";
+        LinearLayout panel = openReportPage(title, () -> showMenu(MenuSection.REPORTS));
         View loadingPage = currentScreenView;
-        TextView status = label(forceSync ? "Downloading from Firebase cloud." : "Opening saved data from this phone.",
+        TextView status = label(forceSync ? "Firebase నుండి డౌన్‌లోడ్ అవుతోంది..." : "ఫోన్‌లో సేవ్ అయిన డేటా తెరుస్తున్నాం...",
                 15, 0xff34483b, false);
         panel.addView(status);
         TextView sync = addMenuItem(panel, "Sync Firebase",
-                () -> loadFirestoreDemandReport(paidReport, demandType, true));
+                () -> loadFirestoreDemandReport(paidReport, filter, true));
         sync.setEnabled(false);
         com.google.firebase.firestore.CollectionReference collection = cloudDb.collection(path);
         FIREBASE_REPORT_WORKER.execute(() -> {
-            Book snapshot = null;
+            Book snapshot = forceSync ? null : readSavedFirebaseReport(path, file);
             String message = "";
-            if (forceSync) {
+            boolean shouldDownload = forceSync || snapshot == null;
+            if (shouldDownload) {
+                runOnUiThread(() -> {
+                    if (currentScreenView == loadingPage && !isDestroyed() && !isFinishing()) {
+                        status.setText("Firebase నుండి ఒక్కసారి డౌన్‌లోడ్ అవుతోంది...");
+                    }
+                });
                 try {
                     snapshot = downloadFirebaseReport(collection, count -> runOnUiThread(() -> {
                         if (currentScreenView == loadingPage && !isDestroyed() && !isFinishing()) {
-                            status.setText("Downloading from Firebase cloud: " + count + " records");
+                            status.setText("Firebase నుండి డౌన్‌లోడ్ అవుతోంది: " + count + " రికార్డులు");
                         }
                     }));
                     message = saveFirebaseReport(file, snapshot);
-                    preparedDemandReports.evictAll();
+                    if (message.isEmpty()) {
+                        message = "Firebase నుండి ఫోన్‌లో సేవ్ అయింది · ఇక ఫిల్టర్లు ఫోన్ డేటా నుండే పనిచేస్తాయి.";
+                    }
                 } catch (Exception failure) {
                     if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
                     android.util.Log.e("DemandReport", "Could not sync paid and unpaid reports", failure);
                     Throwable cause = failure.getCause() == null ? failure : failure.getCause();
                     String detail = cause.getLocalizedMessage();
-                    message = "Could not sync Firebase" + (detail == null ? "." : ": " + detail);
+                    message = "Firebase sync కాలేదు" + (detail == null ? "." : ": " + detail);
                 }
             }
             if (snapshot == null) {
                 snapshot = readSavedFirebaseReport(path, file);
-                if (snapshot != null && !message.isEmpty()) message += "\nShowing the last saved report.";
+                if (snapshot != null && !message.isEmpty()) message += "\nచివరిగా సేవ్ అయిన రిపోర్ట్ చూపిస్తున్నాం.";
             }
             String notice = snapshot == null ? message : message.isEmpty()
-                    ? "Showing saved data from this phone." : message;
+                    ? "ఫోన్‌లో సేవ్ అయిన డేటా నుండి చూపిస్తున్నాం · ఫిల్టర్లు లోకల్‌గా పనిచేస్తాయి." : message;
             if (snapshot == null) {
                 runOnUiThread(() -> {
                     if (currentScreenView != loadingPage || isDestroyed() || isFinishing()) return;
-                    status.setText(notice.isEmpty() ? "Tap Sync Firebase to download reports."
-                            : notice + "\nTap Sync Firebase to try again.");
+                    status.setText(notice.isEmpty() ? "రిపోర్ట్ డౌన్‌లోడ్ చేయడానికి Sync Firebase నొక్కండి."
+                            : notice + "\nమళ్లీ ప్రయత్నించడానికి Sync Firebase నొక్కండి.");
                     sync.setEnabled(true);
                 });
                 return;
             }
-
+            final Book loadedSnapshot = snapshot;
+            final String finalNotice = notice;
             runOnUiThread(() -> {
-                if (currentScreenView == loadingPage && !isDestroyed() && !isFinishing()) {
-                    status.setText("Preparing report on this phone.");
-                }
+                if (currentScreenView != loadingPage || isDestroyed() || isFinishing()) return;
+                showDemandReportScreen(paidReport, filter, loadedSnapshot, finalNotice);
             });
-            try {
-                Book reportBook = new Book(snapshot.name, null, new JSONArray(), new ArrayList<>());
-                reportBook.firestore = true;
-                reportBook.collectionPath = path;
-                for (int i = 0; i < snapshot.rows.length(); i++) {
-                    JSONObject row = snapshot.rows.optJSONObject(i);
-                    if (row != null && demandType.equalsIgnoreCase(row.optString("_demandType"))) {
-                        reportBook.rows.put(row);
-                    }
-                }
-                LinkedHashMap<String, SearchHit> unique = new LinkedHashMap<>();
-                addReportBook(unique, reportBook);
-                ArrayList<ArrayList<JSONObject>> duplicates = findReportDuplicates(reportBook, paidReport);
-                ArrayList<SearchHit> rows = new ArrayList<>();
-                double amountTotal = 0;
-                double recordedPaidTotal = 0;
-                for (SearchHit hit : unique.values()) {
-                    if (paidReport == isPaidYes(hit.record)) {
-                        rows.add(hit);
-                        amountTotal += unpaidAmount(hit.record);
-                        if (paidReport) recordedPaidTotal += parseMoneyValue(reportAmount(hit.record));
-                    }
-                }
-                PreparedDemandReport prepared = new PreparedDemandReport(rows, amountTotal,
-                        recordedPaidTotal, reportBook, duplicates);
-                if (message.isEmpty()) preparedDemandReports.put(reportKey, prepared);
-                runOnUiThread(() -> {
-                    if (currentScreenView != loadingPage || isDestroyed() || isFinishing()) return;
-                    showPreparedDemandReport(paidReport, demandType, prepared, notice);
-                });
-            } catch (RuntimeException failure) {
-                android.util.Log.e("DemandReport", "Unable to prepare demand report", failure);
-                runOnUiThread(() -> {
-                    if (currentScreenView != loadingPage || isDestroyed() || isFinishing()) return;
-                    status.setText("Could not prepare the report. Tap Sync Firebase to try again.");
-                    sync.setEnabled(true);
-                });
-            }
         });
-    }
-
-    private void showPreparedDemandReport(boolean paidReport, String demandType,
-            PreparedDemandReport prepared, String notice) {
-        showDemandReportScreen(paidReport, demandType, prepared.rows, prepared.total,
-                prepared.recordedTotal, prepared.book, prepared.duplicates, notice);
     }
 
     private String firestoreDocumentDemandType(DocumentSnapshot document) {
@@ -5470,34 +5399,8 @@ public class MainActivity extends Activity {
         return workbook != null && workbook.toLowerCase(Locale.ROOT).contains("offline") ? "Offline" : "Online";
     }
 
-    private void addReportBook(LinkedHashMap<String, SearchHit> unique, Book book) {
-        if (book == null || book.rows == null) return;
-        JSONArray sourceRows = book.rows;
-        for (int i = 0; i < sourceRows.length(); i++) {
-            JSONObject record = sourceRows.optJSONObject(i);
-            if (record == null) continue;
-            String identity = recordIdentity(book, record);
-            String label = sourceLabel(book, record);
-            SearchHit existing = unique.get(identity);
-            if (existing == null) {
-                SearchHit hit = new SearchHit(record, book);
-                hit.sourceLabel = label;
-                unique.put(identity, hit);
-            } else if (!Arrays.asList(existing.sourceLabel.split(" · ")).contains(label)) {
-                existing.sourceLabel += " · " + label;
-            }
-        }
-    }
-
-    private String reportAmount(JSONObject record) {
-        String amount = recordField(record, "Paid Amount", "Amount Paid", "Amount Collected", "Payment Amount");
-        return amount.isEmpty() ? "నమోదు చేయలేదు" : amount;
-    }
-
     private double unpaidAmount(JSONObject record) {
-        double arrears = parseMoneyValue(recordField(record, "Arrears"));
-        double currentDemand = parseMoneyValue(recordField(record, "Total", "Total Amount"));
-        return Math.max(0, arrears + currentDemand);
+        return DemandPaymentLogic.demandTotal(record);
     }
 
     private String reportExcelLocation(Book book, JSONObject record) {
@@ -5507,24 +5410,8 @@ public class MainActivity extends Activity {
                 + (row.isEmpty() ? " · వరుస సంఖ్య అందుబాటులో లేదు" : " · ఎక్సెల్ వరుస " + row);
     }
 
-    private ArrayList<ArrayList<JSONObject>> findReportDuplicates(Book book, boolean paidReport) {
-        LinkedHashMap<String, ArrayList<JSONObject>> groups = new LinkedHashMap<>();
-        for (int i = 0; i < book.rows.length(); i++) {
-            JSONObject record = book.rows.optJSONObject(i);
-            if (record == null || isPaidYes(record) != paidReport) continue;
-            String house = normalizeHouseNumber(recordField(record,"House Number","House No","H.No","Door No"));
-            String owner = java.text.Normalizer.normalize(recordField(record,"Owner Name","Name"), java.text.Normalizer.Form.NFC)
-                    .toLowerCase(Locale.ROOT).replaceAll("[\\p{Z}\\s]+", " ").trim();
-            if (house.isEmpty() || owner.isEmpty()) continue;
-            groups.computeIfAbsent(house + "|" + owner, key -> new ArrayList<>()).add(record);
-        }
-        ArrayList<ArrayList<JSONObject>> duplicates = new ArrayList<>(groups.values());
-        duplicates.removeIf(group -> group.size() < 2);
-        return duplicates;
-    }
-
     private double duplicateReportAmount(JSONObject record, boolean paidReport) {
-        return paidReport ? parseMoneyValue(reportAmount(record)) : unpaidAmount(record);
+        return DemandPaymentLogic.demandTotal(record);
     }
 
     private void showDuplicateReport(Book book, ArrayList<ArrayList<JSONObject>> groups,
@@ -5574,8 +5461,9 @@ public class MainActivity extends Activity {
                 }
                 ArrayList<JSONObject> group = getItem(position);
                 JSONObject first = group.get(0);
-                card.addView(label(recordField(first,"Owner Name","Name") + " · ఇంటి నంబరు "
-                        + recordField(first,"House Number","House No","H.No","Door No"),15,Color.rgb(35,80,56),true));
+                String asmt = assessmentNumber(first);
+                card.addView(label(ownerName(first) + " · ఇంటి నంబరు " + houseNumber(first)
+                        + (asmt.isEmpty() ? "" : " · ASMT: " + asmt),15,Color.rgb(35,80,56),true));
                 double groupTotal = 0;
                 for (JSONObject record : group) groupTotal += duplicateReportAmount(record, paidReport);
                 card.addView(label(group.size() + " నమోదులు · " + amountLabel
@@ -5592,95 +5480,209 @@ public class MainActivity extends Activity {
         dialog.setView(duplicateReportContent(list, demandType, paidReport, groups)).show();
     }
 
-    private void showDemandReportScreen(boolean paidReport, String demandType, ArrayList<SearchHit> rows, double totalAmount, double recordedPaidTotal, Book reportBook, ArrayList<ArrayList<JSONObject>> duplicates, String syncNotice) {
+    private TextView createDemandTypePill(String demandBadge) {
+        TextView badge = new TextView(this);
+        badge.setText(demandBadge);
+        badge.setTextSize(11);
+        badge.setTypeface(null, Typeface.BOLD);
+        badge.setPadding(dp(8), dp(3), dp(8), dp(3));
+        GradientDrawable background = new GradientDrawable();
+        background.setCornerRadius(dp(8));
+        if (DemandPaymentLogic.FILTER_ONLINE.equalsIgnoreCase(demandBadge)) {
+            background.setColor(0xff0566ca);
+            badge.setTextColor(Color.WHITE);
+        } else if (DemandPaymentLogic.FILTER_OFFLINE.equalsIgnoreCase(demandBadge)) {
+            background.setColor(0xffffc329);
+            badge.setTextColor(0xff2b2000);
+        } else {
+            background.setColor(0xff18694c);
+            badge.setTextColor(Color.WHITE);
+        }
+        badge.setBackground(background);
+        return badge;
+    }
+
+    private void showDemandReportScreen(boolean paidReport, String initialFilter, Book fullSnapshot, String syncNotice) {
+        final String[] activeFilter = { DemandPaymentLogic.normalizeFilter(initialFilter) };
+        final DemandPaymentLogic.ReportSlice[] currentSlice = { null };
+        final ArrayList<DemandPaymentLogic.ReportItem> visibleItems = new ArrayList<>();
+
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(uiFill(Color.rgb(248,249,250)));
         applySafeWindowInsets(page,0,4,8);
+
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(12));
+        toolbar.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(10));
         TextView back = label("‹",34,Color.rgb(35,45,42),true);
-        back.setGravity(Gravity.CENTER); back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
+        back.setGravity(Gravity.CENTER);
+        back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
         toolbar.addView(back,new LinearLayout.LayoutParams(dp(46),dp(46)));
-        TextView title = label(demandType + " " + (paidReport ? "Paid List" : "Unpaid List"),19,Color.rgb(25,75,52),true);
+        TextView title = label(paidReport ? "Paid List Report" : "Unpaid List Report",19,Color.rgb(25,75,52),true);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0,-2,1);
-        titleParams.leftMargin=dp(12); toolbar.addView(title,titleParams);
+        titleParams.leftMargin=dp(12);
+        toolbar.addView(title,titleParams);
         page.addView(toolbar);
-        addMenuItem(page, "Sync Firebase", () -> loadFirestoreDemandReport(paidReport, demandType, true));
-        if (!syncNotice.isEmpty()) page.addView(label(syncNotice, 14, 0xff34483b, false));
-        page.addView(exportButtons(() -> {
-            ArrayList<JSONObject> records = new ArrayList<>(rows.size());
-            for (SearchHit hit : rows) records.add(hit.record);
-            return makeDemandExport(demandType + (paidReport ? " Paid List" : " Unpaid List"), records);
-        }));
+        back.setOnClickListener(v -> showMenu(MenuSection.REPORTS));
 
-        back.setOnClickListener(v -> showDemandReport(paidReport));
+        // Instant local filter bar: All (Total) | Online | Offline — filters phone snapshot without server calls.
+        LinearLayout filterBar = new LinearLayout(this);
+        filterBar.setOrientation(LinearLayout.HORIZONTAL);
+        filterBar.setPadding(dp(14), dp(2), dp(14), dp(8));
+        String[] filterValues = {
+                DemandPaymentLogic.FILTER_ALL,
+                DemandPaymentLogic.FILTER_ONLINE,
+                DemandPaymentLogic.FILTER_OFFLINE
+        };
+        String[] filterLabels = { "All (Total)", "Online", "Offline" };
+        TextView[] filterButtons = new TextView[filterValues.length];
+        for (int i = 0; i < filterValues.length; i++) {
+            TextView button = label(filterLabels[i], 14, Color.rgb(35, 80, 56), true);
+            button.setGravity(Gravity.CENTER);
+            button.setPadding(dp(8), dp(10), dp(8), dp(10));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+            if (i > 0) lp.leftMargin = dp(8);
+            filterBar.addView(button, lp);
+            filterButtons[i] = button;
+        }
+        page.addView(filterBar);
+
+        addMenuItem(page, "Sync Firebase", () -> loadFirestoreDemandReport(paidReport, activeFilter[0], true));
+        if (!syncNotice.isEmpty()) {
+            TextView noticeView = label(syncNotice, 13, 0xff34483b, false);
+            noticeView.setPadding(dp(18), dp(2), dp(18), dp(4));
+            page.addView(noticeView);
+        }
+
+        page.addView(exportButtons(() -> {
+            DemandPaymentLogic.ReportSlice slice = currentSlice[0];
+            ArrayList<JSONObject> records = new ArrayList<>();
+            if (slice != null) {
+                for (DemandPaymentLogic.ReportItem item : slice.items) records.add(item.record);
+            }
+            return makeDemandExport(activeFilter[0] + (paidReport ? " Paid List" : " Unpaid List"), records, paidReport);
+        }));
 
         LinearLayout summaryBox = new LinearLayout(this);
         summaryBox.setOrientation(LinearLayout.VERTICAL);
-        summaryBox.setPadding(dp(18),dp(8),dp(18),dp(10));
-        String totalLabel = demandType + (paidReport ? " Paid List Demand Total (Arrears + Total): " : " Unpaid Total (Arrears + Total): ") + formatMoney(totalAmount);
-        TextView total = label(totalLabel,18,paidReport?Color.rgb(24,105,76):Color.rgb(160,45,45),true);
-        total.setPadding(dp(2),dp(2),dp(2),dp(8));
-        summaryBox.addView(total);
-        if (paidReport) {
-            TextView recordedTotal = label(demandType + " Recorded Paid Amount Total: " + formatMoney(recordedPaidTotal),14,Color.rgb(56,95,75),false);
-            recordedTotal.setPadding(dp(2),dp(0),dp(2),dp(8));
-            summaryBox.addView(recordedTotal);
-        }
-        TextView summary = label(demandType + " " + (paidReport ? "Paid List" : "Unpaid List") + " · " + rows.size() + " records", 15, Color.rgb(35, 80, 56), true);
-        summary.setPadding(dp(2), dp(3), dp(2), dp(7));
-        summaryBox.addView(summary);
-        addMenuItem(summaryBox, "డబుల్ ఎంట్రీలు · " + duplicates.size() + " సమూహాలు",
-                () -> showDuplicateReport(reportBook, duplicates, paidReport, demandType));
+        summaryBox.setPadding(dp(18),dp(6),dp(18),dp(8));
+        TextView totalView = label("",18,paidReport?Color.rgb(24,105,76):Color.rgb(160,45,45),true);
+        totalView.setPadding(dp(2),dp(2),dp(2),dp(4));
+        summaryBox.addView(totalView);
+        TextView summaryView = label("", 14, Color.rgb(35, 80, 56), true);
+        summaryView.setPadding(dp(2), dp(2), dp(2), dp(6));
+        summaryBox.addView(summaryView);
+        TextView duplicateButton = addMenuItem(summaryBox, "డబుల్ ఎంట్రీలు", () -> {
+            DemandPaymentLogic.ReportSlice slice = currentSlice[0];
+            if (slice != null) showDuplicateReport(fullSnapshot, slice.duplicates, paidReport, activeFilter[0]);
+        });
         page.addView(summaryBox);
-        if (rows.isEmpty()) {
-            TextView empty = label("No records found", 14, Color.GRAY, false);
-            empty.setGravity(Gravity.CENTER); empty.setPadding(dp(8), dp(24), dp(8), dp(24));
-            page.addView(empty,new LinearLayout.LayoutParams(-1,0,1));
-        } else {
-            ListView list = new ListView(this);
-            list.setDivider(null);
-            list.setDividerHeight(dp(8));
-            list.setPadding(dp(14),dp(6),dp(14),dp(12));
-            list.setClipToPadding(false);
-            list.setBackgroundColor(Color.TRANSPARENT);
-            list.setAdapter(new BaseAdapter() {
-                @Override public int getCount() { return rows.size(); }
-                @Override public Object getItem(int position) { return rows.get(position); }
-                @Override public long getItemId(int position) { return position; }
-                @Override public View getView(int position, View convertView, android.view.ViewGroup parent) {
-                    LinearLayout card;
-                    if (convertView instanceof LinearLayout) {
-                        card=(LinearLayout)convertView;
-                        card.removeAllViews();
-                    } else {
-                        card=new LinearLayout(MainActivity.this);
-                        card.setOrientation(LinearLayout.VERTICAL);
-                        card.setPadding(dp(14),dp(12),dp(14),dp(12));
-                        card.setBackground(shape(Color.WHITE,dp(12),Color.rgb(225,234,228)));
-                    }
-                    SearchHit hit=rows.get(position);
-                    JSONObject record=hit.record;
-                    String serial=recordField(record,"S.NO","S No","Serial No","SR No");
-                    if(serial.isEmpty()) serial=String.valueOf(position+1);
-                    String house=recordField(record,"House Number","House No","H.No","Door No");
-                    String owner=recordField(record,"Owner Name","Name");
-                    card.addView(label((position+1)+".  SR No: "+serial,14,Color.rgb(35,80,56),true));
-                    card.addView(label("ఇంటి నంబరు: "+(house.isEmpty()?"—":house),14,Color.rgb(35,45,40),false));
-                    card.addView(label("పేరు: "+(owner.isEmpty()?"—":owner),14,Color.rgb(35,45,40),false));
-                    if(paidReport) {
-                        card.addView(label("నమోదైన Paid Amount: "+reportAmount(record),14,Color.rgb(24,105,76),true));
-                        card.addView(label("Demand Total (Arrears + Total): "+formatMoney(unpaidAmount(record)),14,Color.rgb(56,95,75),false));
-                    }
-                    else card.addView(label("అన్పెయిడ్ అమౌంట్: "+formatMoney(unpaidAmount(record)),14,Color.rgb(160,45,45),true));
-                    card.addView(label(reportExcelLocation(hit.book, record),12,Color.GRAY,false));
-                    return card;
+
+        TextView emptyView = label("No records found", 14, Color.GRAY, false);
+        emptyView.setGravity(Gravity.CENTER);
+        emptyView.setPadding(dp(8), dp(24), dp(8), dp(24));
+        emptyView.setVisibility(View.GONE);
+        page.addView(emptyView, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        ListView list = new ListView(this);
+        list.setDivider(null);
+        list.setDividerHeight(dp(8));
+        list.setPadding(dp(14),dp(6),dp(14),dp(12));
+        list.setClipToPadding(false);
+        list.setBackgroundColor(Color.TRANSPARENT);
+        BaseAdapter adapter = new BaseAdapter() {
+            @Override public int getCount() { return visibleItems.size(); }
+            @Override public Object getItem(int position) { return visibleItems.get(position); }
+            @Override public long getItemId(int position) { return position; }
+            @Override public View getView(int position, View convertView, android.view.ViewGroup parent) {
+                LinearLayout card;
+                if (convertView instanceof LinearLayout) {
+                    card=(LinearLayout)convertView;
+                    card.removeAllViews();
+                } else {
+                    card=new LinearLayout(MainActivity.this);
+                    card.setOrientation(LinearLayout.VERTICAL);
+                    card.setPadding(dp(14),dp(12),dp(14),dp(12));
+                    card.setBackground(shape(Color.WHITE,dp(12),Color.rgb(225,234,228)));
                 }
+                DemandPaymentLogic.ReportItem item = visibleItems.get(position);
+                JSONObject record = item.record;
+                String serial = recordField(record,"S.NO","S No","Serial No","SR No");
+                if (serial.isEmpty()) serial = String.valueOf(position + 1);
+                String house = houseNumber(record);
+                String assessment = item.assessmentNo;
+                String owner = ownerName(record);
+
+                LinearLayout topRow = new LinearLayout(MainActivity.this);
+                topRow.setOrientation(LinearLayout.HORIZONTAL);
+                topRow.setGravity(Gravity.CENTER_VERTICAL);
+                TextView srLabel = label((position + 1) + ".  SR No: " + serial, 14, Color.rgb(35, 80, 56), true);
+                topRow.addView(srLabel, new LinearLayout.LayoutParams(0, -2, 1));
+                topRow.addView(createDemandTypePill(item.demandBadge));
+                card.addView(topRow);
+
+                card.addView(label("ఇంటి నంబరు: " + (house.isEmpty() ? "—" : house), 14, Color.rgb(35, 45, 40), true));
+                card.addView(label("అసెస్‌మెంట్ నంబర్: " + (assessment.isEmpty() ? "—" : assessment), 14, Color.rgb(35, 45, 40), false));
+                card.addView(label("పేరు: " + (owner.isEmpty() ? "—" : owner), 14, Color.rgb(35, 45, 40), false));
+                card.addView(label("అరియర్స్: " + formatMoney(item.arrears) + "  +  ప్రస్తుత డిమాండ్: " + formatMoney(item.currentDemand),
+                        13, Color.rgb(70, 85, 76), false));
+                if (paidReport) {
+                    card.addView(label("చెల్లించిన అమౌంట్ (Total Paid): " + formatMoney(item.totalAmount),
+                            14, Color.rgb(24, 105, 76), true));
+                } else {
+                    card.addView(label("అన్పెయిడ్ అమౌంట్ (Total Unpaid): " + formatMoney(item.totalAmount),
+                            14, Color.rgb(160, 45, 45), true));
+                }
+                card.addView(label(reportExcelLocation(fullSnapshot, record), 12, Color.GRAY, false));
+                return card;
+            }
+        };
+        list.setAdapter(adapter);
+        page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        Runnable applyLocalFilter = () -> {
+            for (int i = 0; i < filterValues.length; i++) {
+                boolean selected = filterValues[i].equals(activeFilter[0]);
+                filterButtons[i].setBackground(shape(
+                        selected ? Color.rgb(24, 105, 76) : Color.WHITE,
+                        dp(10),
+                        selected ? Color.rgb(24, 105, 76) : Color.rgb(208, 221, 213)));
+                filterButtons[i].setTextColor(selected ? Color.WHITE : uiText(Color.rgb(35, 80, 56)));
+            }
+            DemandPaymentLogic.ReportSlice slice = DemandPaymentLogic.filterDemandReport(
+                    fullSnapshot.rows, paidReport, activeFilter[0]);
+            currentSlice[0] = slice;
+            visibleItems.clear();
+            visibleItems.addAll(slice.items);
+            adapter.notifyDataSetChanged();
+
+            String modePrefix = DemandPaymentLogic.FILTER_ALL.equals(slice.filter) ? "Total (All)" : slice.filter;
+            String amountHeading = paidReport
+                    ? modePrefix + " Paid Amount (Arrears + Current): " + formatMoney(slice.totalAmount)
+                    : modePrefix + " Unpaid Amount (Arrears + Current): " + formatMoney(slice.totalAmount);
+            totalView.setText(amountHeading);
+            String houseStandardNote = DemandPaymentLogic.FILTER_ALL.equals(slice.filter)
+                    ? " · House No. ప్రామాణికం" : "";
+            summaryView.setText(modePrefix + (paidReport ? " Paid List" : " Unpaid List")
+                    + " · " + slice.items.size() + " రికార్డులు" + houseStandardNote);
+            duplicateButton.setText("డబుల్ ఎంట్రీలు · " + slice.duplicates.size() + " సమూహాలు");
+
+            boolean isEmpty = visibleItems.isEmpty();
+            emptyView.setVisibility(isEmpty ? View.VISIBLE : View.GONE);
+            list.setVisibility(isEmpty ? View.GONE : View.VISIBLE);
+        };
+
+        for (int i = 0; i < filterValues.length; i++) {
+            final String chosen = filterValues[i];
+            filterButtons[i].setOnClickListener(v -> {
+                if (chosen.equals(activeFilter[0])) return;
+                activeFilter[0] = chosen;
+                applyLocalFilter.run();
             });
-            page.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         }
+        applyLocalFilter.run();
+
         TextView close = label("Close",16,Color.WHITE,true);
         close.setGravity(Gravity.CENTER); close.setBackground(shape(Color.rgb(24,105,76),dp(14),0));
         LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(-1,dp(50));
@@ -5702,7 +5704,7 @@ public class MainActivity extends Activity {
         LinkedHashMap<String, ArrayList<SearchHit>> grouped = new LinkedHashMap<>();
         for (int i = 0; i < found.size(); i++) {
             SearchHit hit = found.get(i);
-            String house = normalizeHouseNumber(recordField(hit.record,"House Number","House No","H.No","Door No"));
+            String house = normalizeHouseNumber(houseNumber(hit.record));
             String key = house.isEmpty() ? "missing:" + i : "house:" + house;
             grouped.computeIfAbsent(key, ignored -> new ArrayList<>()).add(hit);
         }
@@ -5733,11 +5735,15 @@ public class MainActivity extends Activity {
     }
 
     private String houseNumber(JSONObject record) {
-        return recordField(record, "House Number", "House No", "H.No", "Door No", "Door Number", "ఇంటి నంబర్", "ఇంటి నంబరు");
+        return DemandPaymentLogic.houseNumber(record);
+    }
+
+    private String assessmentNumber(JSONObject record) {
+        return DemandPaymentLogic.assessmentNumber(record);
     }
 
     private String ownerName(JSONObject record) {
-        return recordField(record, "Owner Name", "Name of Owner", "Name of the Owner", "Property Owner Name", "Assessee Name", "Name", "యజమాని పేరు");
+        return DemandPaymentLogic.ownerName(record);
     }
 
     private String ownerKey(JSONObject record) {
@@ -5937,8 +5943,8 @@ public class MainActivity extends Activity {
         HashMap<String, Object> update = new HashMap<>();
         update.put("fields", fields);
         update.put("searchSubstrings", buildFirestoreSearchSubstrings(fields));
-        update.put("houseNumberNormalized", normalizeHouseNumber(mapFieldValue(fields,"House Number","House No","H.No","Door No")));
-        update.put("ownerNameNormalized", normalizeIdentityPart(mapFieldValue(fields,"Owner Name","Name")));
+        update.put("houseNumberNormalized", normalizeHouseNumber(DemandPaymentLogic.houseNumber(fields)));
+        update.put("ownerNameNormalized", normalizeIdentityPart(DemandPaymentLogic.ownerName(fields)));
         update.put("updatedAt", FieldValue.serverTimestamp());
         update.put("updatedBy", firebaseAuth.getCurrentUser().getEmail());
         batch.update(recordRef, update);
@@ -5962,14 +5968,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean sameHouseholdRecord(JSONObject left,JSONObject right){
-        String leftHouse=recordField(left,"House Number","House No","H.No","Door No");
-        String rightHouse=recordField(right,"House Number","House No","H.No","Door No");
-        if(leftHouse.isEmpty() || rightHouse.isEmpty()
-                || !normalizeHouseNumber(leftHouse).equals(normalizeHouseNumber(rightHouse))) return false;
-        String leftOwner=recordField(left,"Owner Name","Name");
-        String rightOwner=recordField(right,"Owner Name","Name");
-        return leftOwner.isEmpty() || rightOwner.isEmpty()
-                || normalizeIdentityPart(leftOwner).equals(normalizeIdentityPart(rightOwner));
+        return DemandPaymentLogic.sameHouseNumber(left, right);
     }
 
     private JSONObject firestoreFieldsAsJson(DocumentSnapshot document){
@@ -5984,58 +5983,101 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    private void synchronizePaymentAcrossSources(Book sourceBook,JSONObject sourceRecord,Map<String,String> changes,TextView submitButton){
-        String house=recordField(sourceRecord,"House Number","House No","H.No","Door No");
-        String owner=recordField(sourceRecord,"Owner Name","Name");
+    private void synchronizePaymentAcrossSources(Book sourceBook,JSONObject sourceRecord,
+                                                 Map<String,String> sharedChanges,
+                                                 Map<String,String> sourceOnlyChanges,
+                                                 TextView submitButton){
+        String house=houseNumber(sourceRecord);
         if(house.isEmpty()){
             submitButton.setEnabled(true);
             Toast.makeText(this,"House Number లేకపోవడంతో ఇతర sources‌తో సరిపోల్చలేకపోయాం",Toast.LENGTH_LONG).show();
             return;
         }
-        if(cloudDb==null || firebaseAuth==null){
-            submitButton.setEnabled(true);
-            showFirebaseSetupMessage();
-            return;
-        }
-        if(firebaseAuth.getCurrentUser()==null){
-            submitButton.setEnabled(true);
-            Toast.makeText(this,"అన్ని sources‌లో Paid status sync చేయడానికి Firebase sign in చేయండి",Toast.LENGTH_LONG).show();
-            showCloudLoginDialog();
-            return;
-        }
-        status.setVisibility(View.VISIBLE);
-        status.setText("House Number "+house+"కు సంబంధించిన sources sync అవుతున్నాయి...");
-        String collectionPath=firestoreRecordsPath();
-        cloudDb.collection(collectionPath)
-                .whereEqualTo("houseNumberNormalized",normalizeHouseNumber(house))
-                .get(com.google.firebase.firestore.Source.SERVER).addOnSuccessListener(snapshot->{
-            ArrayList<DocumentSnapshot> matches=new ArrayList<>();
-            String sourceDocumentId=sourceRecord.optString("_firestoreId","");
-            boolean currentCloudRecordFound=false;
-            for(DocumentSnapshot document:snapshot.getDocuments()){
-                JSONObject candidate=firestoreFieldsAsJson(document);
-                if(!sameHouseholdRecord(sourceRecord,candidate)) continue;
-                matches.add(document);
-                if(document.getId().equals(sourceDocumentId)) currentCloudRecordFound=true;
-            }
-            if(sourceBook.firestore && !currentCloudRecordFound){
-                submitButton.setEnabled(true);
-                Toast.makeText(this,"ఎంచుకున్న Firestore రికార్డు cloud‌లో దొరకలేదు. Refresh చేసి మళ్లీ ప్రయత్నించండి.",Toast.LENGTH_LONG).show();
-                return;
-            }
-            commitFirestorePaymentChunk(collectionPath,matches,changes,0,0,(updated,error)->{
-                if(error!=null){
-                    submitButton.setEnabled(true);
-                    Toast.makeText(this,"Firestore sync ఆగింది (నవీకరించిన cloud records: "+updated+"): "+error,Toast.LENGTH_LONG).show();
-                    return;
-                }
+        if(cloudDb==null || firebaseAuth==null || firebaseAuth.getCurrentUser()==null){
+            if(!sourceBook.firestore){
                 StringBuilder localIssues=new StringBuilder();
-                int excelUpdated=updateMatchingExcelBooks(sourceRecord,changes,localIssues);
+                int excelUpdated=updateMatchingExcelBooks(sourceBook,sourceRecord,sharedChanges,sourceOnlyChanges,localIssues);
                 returnToMainScreen();
-                String message="Paid వివరాలు sync అయ్యాయి · Excel rows: "+excelUpdated+" · Firestore records: "+updated;
+                String message="Paid వివరాలు Excel‌లో sync అయ్యాయి · Excel rows: "+excelUpdated;
                 if(localIssues.length()>0) message+=" · Excel issue: "+localIssues;
                 Toast.makeText(this,message,Toast.LENGTH_LONG).show();
                 runSearch();
+                return;
+            }
+            submitButton.setEnabled(true);
+            if(cloudDb==null || firebaseAuth==null){
+                showFirebaseSetupMessage();
+            } else {
+                Toast.makeText(this,"అన్ని sources‌లో Paid status sync చేయడానికి Firebase sign in చేయండి",Toast.LENGTH_LONG).show();
+                showCloudLoginDialog();
+            }
+            return;
+        }
+        status.setVisibility(View.VISIBLE);
+        status.setText("House Number "+house+"కు సంబంధించిన అన్ని sources sync అవుతున్నాయి...");
+        String collectionPath=firestoreRecordsPath();
+        String normalizedHouse=normalizeHouseNumber(house);
+        String sourceDocumentId=sourceRecord.optString("_firestoreId","");
+        com.google.firebase.firestore.CollectionReference collection=cloudDb.collection(collectionPath);
+
+        collection.whereEqualTo("houseNumberNormalized",normalizedHouse)
+                .get(com.google.firebase.firestore.Source.SERVER).addOnSuccessListener(snapshot->{
+            LinkedHashMap<String,DocumentSnapshot> matchesById=new LinkedHashMap<>();
+            for(DocumentSnapshot document:snapshot.getDocuments()){
+                JSONObject candidate=firestoreFieldsAsJson(document);
+                if(document.getId().equals(sourceDocumentId) || sameHouseholdRecord(sourceRecord,candidate)){
+                    matchesById.put(document.getId(),document);
+                }
+            }
+            // Fallback for older Firestore documents whose houseNumberNormalized field was blank or legacy:
+            // check currently loaded search results and local phone snapshot for any sibling IDs with the same House Number.
+            LinkedHashSet<String> extraDocIds=new LinkedHashSet<>();
+            if(sourceBook.firestore && !sourceDocumentId.isEmpty() && !matchesById.containsKey(sourceDocumentId)){
+                extraDocIds.add(sourceDocumentId);
+            }
+            for(SearchHit hit:firestoreSearchHits){
+                String hitId=hit.record.optString("_firestoreId","");
+                if(!hitId.isEmpty() && !matchesById.containsKey(hitId) && sameHouseholdRecord(sourceRecord,hit.record)){
+                    extraDocIds.add(hitId);
+                }
+            }
+            Book cachedReport=reportSnapshot;
+            if(cachedReport!=null && cachedReport.rows!=null){
+                for(int i=0;i<cachedReport.rows.length();i++){
+                    JSONObject row=cachedReport.rows.optJSONObject(i);
+                    if(row==null) continue;
+                    String rowId=row.optString("_firestoreId","");
+                    if(!rowId.isEmpty() && !matchesById.containsKey(rowId) && sameHouseholdRecord(sourceRecord,row)){
+                        extraDocIds.add(rowId);
+                    }
+                }
+            }
+            if(extraDocIds.isEmpty()){
+                finishSynchronizePayment(collectionPath,sourceBook,sourceRecord,sourceDocumentId,
+                        new ArrayList<>(matchesById.values()),sharedChanges,sourceOnlyChanges,submitButton);
+                return;
+            }
+            ArrayList<Task<DocumentSnapshot>> extraLookups=new ArrayList<>();
+            for(String extraId:extraDocIds){
+                extraLookups.add(collection.document(extraId).get(com.google.firebase.firestore.Source.SERVER));
+            }
+            Tasks.whenAllComplete(extraLookups).addOnSuccessListener(tasks->{
+                for(Task<?> completed:tasks){
+                    if(!completed.isSuccessful()) continue;
+                    Object result=completed.getResult();
+                    if(!(result instanceof DocumentSnapshot)) continue;
+                    DocumentSnapshot doc=(DocumentSnapshot)result;
+                    if(!doc.exists()) continue;
+                    JSONObject candidate=firestoreFieldsAsJson(doc);
+                    if(doc.getId().equals(sourceDocumentId) || sameHouseholdRecord(sourceRecord,candidate)){
+                        matchesById.put(doc.getId(),doc);
+                    }
+                }
+                finishSynchronizePayment(collectionPath,sourceBook,sourceRecord,sourceDocumentId,
+                        new ArrayList<>(matchesById.values()),sharedChanges,sourceOnlyChanges,submitButton);
+            }).addOnFailureListener(error->{
+                submitButton.setEnabled(true);
+                Toast.makeText(this,"ఇతర Firestore records‌ను చదవలేకపోయాం; ఏ source‌నూ మార్చలేదు: "+error.getLocalizedMessage(),Toast.LENGTH_LONG).show();
             });
         }).addOnFailureListener(error->{
             submitButton.setEnabled(true);
@@ -6043,9 +6085,57 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void finishSynchronizePayment(String collectionPath, Book sourceBook, JSONObject sourceRecord,
+                                          String sourceDocumentId, ArrayList<DocumentSnapshot> matches,
+                                          Map<String,String> sharedChanges, Map<String,String> sourceOnlyChanges,
+                                          TextView submitButton){
+        boolean currentCloudRecordFound=false;
+        for(DocumentSnapshot doc:matches){
+            if(doc.getId().equals(sourceDocumentId)){ currentCloudRecordFound=true; break; }
+        }
+        if(sourceBook.firestore && !currentCloudRecordFound){
+            submitButton.setEnabled(true);
+            Toast.makeText(this,"ఎంచుకున్న Firestore రికార్డు cloud‌లో దొరకలేదు. Refresh చేసి మళ్లీ ప్రయత్నించండి.",Toast.LENGTH_LONG).show();
+            return;
+        }
+        commitFirestorePaymentChunk(collectionPath,matches,sourceDocumentId,sharedChanges,sourceOnlyChanges,0,0,(updated,error)->{
+            if(error!=null){
+                submitButton.setEnabled(true);
+                Toast.makeText(this,"Firestore sync ఆగింది (నవీకరించిన cloud records: "+updated+"): "+error,Toast.LENGTH_LONG).show();
+                return;
+            }
+            StringBuilder localIssues=new StringBuilder();
+            int excelUpdated=updateMatchingExcelBooks(sourceBook,sourceRecord,sharedChanges,sourceOnlyChanges,localIssues);
+            patchLocalDemandReportCache(collectionPath,sourceRecord,sourceDocumentId,sharedChanges,sourceOnlyChanges);
+            returnToMainScreen();
+            String message="Paid వివరాలు sync అయ్యాయి · Firestore records: "+updated+" · Excel rows: "+excelUpdated;
+            if(localIssues.length()>0) message+=" · Excel issue: "+localIssues;
+            Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+            runSearch();
+        });
+    }
+
+    private void patchLocalDemandReportCache(String path, JSONObject sourceRecord, String sourceDocumentId,
+                                             Map<String,String> sharedChanges, Map<String,String> sourceOnlyChanges){
+        if(cloudDb==null || firebaseAuth==null || firebaseAuth.getCurrentUser()==null) return;
+        android.util.AtomicFile file=firebaseReportCache(path,"demand-report-");
+        LinkedHashMap<String,String> sharedCopy=new LinkedHashMap<>(sharedChanges);
+        LinkedHashMap<String,String> sourceOnlyCopy=sourceOnlyChanges==null?null:new LinkedHashMap<>(sourceOnlyChanges);
+        FIREBASE_REPORT_WORKER.execute(()->{
+            Book cached=readSavedFirebaseReport(path,file);
+            if(cached==null || cached.rows==null) return;
+            int patched=DemandPaymentLogic.applyPaymentSyncToSnapshot(
+                    cached.rows,sourceRecord,sharedCopy,sourceDocumentId,sourceOnlyCopy);
+            if(patched>0) saveFirebaseReport(file,cached);
+        });
+    }
+
     private void commitFirestorePaymentChunk(String collectionPath,ArrayList<DocumentSnapshot> matches,
-                                              Map<String,String> changes,int start,int updated,
-                                              PaymentSyncCompletion completion){
+                                             String sourceDocumentId,
+                                             Map<String,String> sharedChanges,
+                                             Map<String,String> sourceOnlyChanges,
+                                             int start,int updated,
+                                             PaymentSyncCompletion completion){
         if(start>=matches.size()){
             completion.onComplete(updated,null);
             return;
@@ -6055,28 +6145,32 @@ public class MainActivity extends Activity {
         String email=firebaseAuth.getCurrentUser().getEmail();
         for(int i=start;i<end;i++){
             DocumentSnapshot document=matches.get(i);
+            LinkedHashMap<String,String> applied=new LinkedHashMap<>(sharedChanges);
+            if(sourceOnlyChanges!=null && !sourceOnlyChanges.isEmpty() && document.getId().equals(sourceDocumentId)){
+                applied.putAll(sourceOnlyChanges);
+            }
             HashMap<String,Object> fields=new HashMap<>();
             Object rawFields=document.get("fields");
             if(rawFields instanceof Map){
                 for(Map.Entry<?,?> entry:((Map<?,?>)rawFields).entrySet()) fields.put(String.valueOf(entry.getKey()),entry.getValue());
             }
-            fields.putAll(changes);
+            fields.putAll(applied);
             ArrayList<String> headers=new ArrayList<>();
             Object rawHeaders=document.get("headers");
             if(rawHeaders instanceof List) for(Object value:(List<?>)rawHeaders){
                 String header=String.valueOf(value); if(!headers.contains(header)) headers.add(header);
             }
-            for(String header:changes.keySet()) if(!headers.contains(header)) headers.add(header);
+            for(String header:applied.keySet()) if(!headers.contains(header)) headers.add(header);
             HashMap<String,Object> update=new HashMap<>();
             update.put("fields",fields); update.put("headers",headers);
             update.put("searchSubstrings",buildFirestoreSearchSubstrings(fields));
-            update.put("houseNumberNormalized",normalizeHouseNumber(mapFieldValue(fields,"House Number","House No","H.No","Door No")));
-            update.put("ownerNameNormalized",normalizeIdentityPart(mapFieldValue(fields,"Owner Name","Name")));
+            update.put("houseNumberNormalized",normalizeHouseNumber(DemandPaymentLogic.houseNumber(fields)));
+            update.put("ownerNameNormalized",normalizeIdentityPart(DemandPaymentLogic.ownerName(fields)));
             update.put("updatedAt",FieldValue.serverTimestamp()); update.put("updatedBy",email);
             batch.update(document.getReference(),update);
 
             JSONObject changedValues=new JSONObject();
-            for(Map.Entry<String,String> change:changes.entrySet()){
+            for(Map.Entry<String,String> change:applied.entrySet()){
                 try{changedValues.put(change.getKey(),change.getValue());}catch(Exception ignored){}
             }
             HashMap<String,Object> history=new HashMap<>();
@@ -6084,15 +6178,19 @@ public class MainActivity extends Activity {
             history.put("timestamp",FieldValue.serverTimestamp());
             batch.set(cloudDb.collection(collectionPath).document(document.getId()).collection("history").document(),history);
         }
-        batch.commit().addOnSuccessListener(ignored->commitFirestorePaymentChunk(collectionPath,matches,changes,end,updated+(end-start),completion))
+        batch.commit().addOnSuccessListener(ignored->commitFirestorePaymentChunk(collectionPath,matches,sourceDocumentId,sharedChanges,sourceOnlyChanges,end,updated+(end-start),completion))
                 .addOnFailureListener(error->completion.onComplete(updated,error.getLocalizedMessage()));
     }
 
-    private int updateMatchingExcelBooks(JSONObject sourceRecord,Map<String,String> changes,StringBuilder issues){
+    private int updateMatchingExcelBooks(Book sourceBook, JSONObject sourceRecord,
+                                         Map<String,String> sharedChanges,
+                                         Map<String,String> sourceOnlyChanges,
+                                         StringBuilder issues){
         int updated=0;
-        String arrears=changes.get("Arrears"), receipt=changes.get("Receipt Book No"), paid=changes.get("Paid");
-        String paidAmount=changes.get("Paid Amount"), mobile=changes.get("Mobile Number");
-        boolean clearMobile=changes.containsKey("Mobile Number") && (mobile==null || mobile.isEmpty());
+        String sourceArrears=sourceOnlyChanges==null?null:sourceOnlyChanges.get("Arrears");
+        String paid=sharedChanges.get("Paid"), mobile=sharedChanges.get("Mobile Number");
+        boolean clearMobile=sharedChanges.containsKey("Mobile Number") && (mobile==null || mobile.isEmpty());
+        int sourceRow=sourceRecord.optInt("_row",-1), sourceSheet=sourceRecord.optInt("_sheet",-1);
         for(Book book:new ArrayList<>(books)){
             ArrayList<JSONObject> matchedRows=new ArrayList<>();
             for(int i=0;i<book.rows.length();i++){
@@ -6102,8 +6200,12 @@ public class MainActivity extends Activity {
             if(matchedRows.isEmpty()) continue;
             boolean changedWorkbook=false;
             for(JSONObject candidate:matchedRows){
+                boolean isExactSource=!sourceBook.firestore && book==sourceBook
+                        && candidate.optInt("_row",-2)==sourceRow
+                        && candidate.optInt("_sheet",-2)==sourceSheet;
+                String rowArrears=isExactSource?sourceArrears:null;
                 try{
-                    writeRecordUpdates(book,candidate,arrears,receipt,paid,paidAmount,mobile,clearMobile,null,null);
+                    writeRecordUpdates(book,candidate,rowArrears,null,paid,null,mobile,clearMobile,null,null);
                     changedWorkbook=true; updated++;
                 }catch(Exception error){
                     if(issues.length()>0) issues.append(", ");
@@ -6200,30 +6302,6 @@ public class MainActivity extends Activity {
         if (isPaidYes(record)) paidYes.setChecked(true);
         else if (isPaidNo(record)) paidNo.setChecked(true);
 
-        LinearLayout receiptRow=new LinearLayout(this); receiptRow.setOrientation(LinearLayout.HORIZONTAL);
-        receiptRow.setGravity(Gravity.CENTER_VERTICAL); receiptRow.setVisibility(View.GONE);
-        TextView receiptLabel=label("Receipt Book No",14,Color.rgb(70,80,75),true);
-        receiptRow.addView(receiptLabel,new LinearLayout.LayoutParams(dp(125),-2));
-        EditText receiptInput=new EditText(this); receiptInput.setSingleLine(true);
-        receiptInput.setHint("Optional");
-        receiptInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
-        String savedReceipt=record.optString("Receipt Book No","");
-        if(savedReceipt.isEmpty()) savedReceipt=record.optString("Receipt No","");
-        receiptInput.setText(savedReceipt);
-        receiptRow.addView(receiptInput,new LinearLayout.LayoutParams(0,dp(52),1));
-        content.addView(receiptRow);
-
-        LinearLayout paidAmountRow=new LinearLayout(this); paidAmountRow.setOrientation(LinearLayout.HORIZONTAL);
-        paidAmountRow.setGravity(Gravity.CENTER_VERTICAL); paidAmountRow.setVisibility(View.GONE);
-        TextView paidAmountLabel=label("Paid Amount",14,Color.rgb(70,80,75),true);
-        paidAmountRow.addView(paidAmountLabel,new LinearLayout.LayoutParams(dp(125),-2));
-        EditText paidAmountInput=new EditText(this); paidAmountInput.setSingleLine(true);
-        paidAmountInput.setHint("Optional");
-        paidAmountInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        paidAmountInput.setText(recordField(record,"Paid Amount","Amount Paid","Amount Collected","Payment Amount"));
-        paidAmountRow.addView(paidAmountInput,new LinearLayout.LayoutParams(0,dp(52),1));
-        content.addView(paidAmountRow);
-
         TextView mobilePrompt=label("Mobile Number ఉందా?",15,Color.rgb(35,45,42),true);
         mobilePrompt.setPadding(0,dp(12),0,dp(4)); content.addView(mobilePrompt);
         RadioGroup mobileChoice=new RadioGroup(this); mobileChoice.setOrientation(RadioGroup.HORIZONTAL);
@@ -6271,17 +6349,8 @@ public class MainActivity extends Activity {
             @Override public void afterTextChanged(android.text.Editable s){}
         });
 
-        paidYes.setOnClickListener(v -> {
-            receiptRow.setVisibility(View.VISIBLE);
-            paidAmountRow.setVisibility(View.VISIBLE);
-            setPaidTileAppearance(resultCard,true);
-        });
-        paidNo.setOnClickListener(v -> {
-            receiptRow.setVisibility(View.GONE);
-            paidAmountRow.setVisibility(View.GONE);
-            setPaidTileAppearance(resultCard,false);
-        });
-        if (isPaidYes(record)) { receiptRow.setVisibility(View.VISIBLE); paidAmountRow.setVisibility(View.VISIBLE); }
+        paidYes.setOnClickListener(v -> setPaidTileAppearance(resultCard, true));
+        paidNo.setOnClickListener(v -> setPaidTileAppearance(resultCard, false));
 
         ScrollView dialogContentScroll=new ScrollView(this); dialogContentScroll.setFillViewport(false);
         dialogContentScroll.addView(content);
@@ -6322,19 +6391,9 @@ public class MainActivity extends Activity {
                 try { Double.parseDouble(amount); }
                 catch(NumberFormatException e){ amountInput.setError("సరైన మొత్తాన్ని నమోదు చేయండి"); return; }
             }
-            String receiptNumber=null, paidValue=null, paidAmount=null;
+            String paidValue=null;
             if(paidSelected==paidNo.getId()) paidValue="No";
-            if(paidSelected==paidYes.getId()){
-                receiptNumber=receiptInput.getText().toString().trim();
-                if(receiptNumber.isEmpty()) receiptNumber=null;
-                paidAmount=paidAmountInput.getText().toString().trim();
-                if(paidAmount.isEmpty()) paidAmount=null;
-                if(paidAmount!=null){
-                    try { Double.parseDouble(paidAmount); }
-                    catch(NumberFormatException e){ paidAmountInput.setError("సరైన మొత్తాన్ని నమోదు చేయండి"); return; }
-                }
-                paidValue="Paid";
-            }
+            if(paidSelected==paidYes.getId()) paidValue="Paid";
             String mobileNumber=null;
             boolean clearMobile=mobileSelected==mobileNo.getId();
             if(mobileSelected==mobileYes.getId()){
@@ -6349,18 +6408,19 @@ public class MainActivity extends Activity {
                     return;
                 }
             }
-            LinkedHashMap<String, String> changes = new LinkedHashMap<>();
-            if (amount != null) changes.put("Arrears", amount);
-            if (paidValue != null) changes.put("Paid", paidValue);
-            if (receiptNumber != null) changes.put("Receipt Book No", receiptNumber);
-            if (paidAmount != null) changes.put("Paid Amount", paidAmount);
-            if (mobileNumber != null) changes.put("Mobile Number", mobileNumber);
-            else if (clearMobile && !record.optString("Mobile Number", "").trim().isEmpty()) changes.put("Mobile Number", "");
+            LinkedHashMap<String, String> sharedChanges = new LinkedHashMap<>();
+            LinkedHashMap<String, String> sourceOnlyChanges = new LinkedHashMap<>();
+            if (amount != null) sourceOnlyChanges.put("Arrears", amount);
+            if (paidValue != null) sharedChanges.put("Paid", paidValue);
+            if (mobileNumber != null) sharedChanges.put("Mobile Number", mobileNumber);
+            else if (clearMobile && !record.optString("Mobile Number", "").trim().isEmpty()) sharedChanges.put("Mobile Number", "");
             if(paidValue!=null){
                 submitButton.setEnabled(false);
-                synchronizePaymentAcrossSources(book,record,changes,submitButton);
+                synchronizePaymentAcrossSources(book,record,sharedChanges,sourceOnlyChanges,submitButton);
                 return;
             }
+            LinkedHashMap<String, String> changes = new LinkedHashMap<>(sharedChanges);
+            changes.putAll(sourceOnlyChanges);
             if (book.firestore) {
                 if (changes.isEmpty()) {
                     Toast.makeText(this, "మార్పులు లేవు", Toast.LENGTH_SHORT).show(); return;
@@ -6371,7 +6431,7 @@ public class MainActivity extends Activity {
                 return;
             }
             try {
-                writeRecordUpdates(book,record,amount,receiptNumber,paidValue,paidAmount,mobileNumber,clearMobile,null,null);
+                writeRecordUpdates(book,record,amount,null,paidValue,null,mobileNumber,clearMobile,null,null);
                 String saveMessage="యాప్‌లోని Excel కాపీలో వివరాలు సేవ్ అయ్యాయి";
                 if(book.sourceUri!=null && !book.sourceUri.isEmpty()){
                     try { writeBackToOriginal(book); saveMessage="వివరాలు Excel‌లో సేవ్ అయ్యాయి"; }
