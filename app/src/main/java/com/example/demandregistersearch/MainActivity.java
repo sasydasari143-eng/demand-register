@@ -2519,8 +2519,9 @@ public class MainActivity extends Activity {
             }, "firebase-report-worker"));
 
     // Accessed only by FIREBASE_REPORT_WORKER. Keep the latest snapshot when reopening the screen.
-    private static java.io.File reportSnapshotFile;
-    private static Book reportSnapshot;
+    private static volatile java.io.File reportSnapshotFile;
+    private static volatile Book reportSnapshot;
+    private final Object usageLock = new Object();
 
     private PreparedErrorReport preparedErrorReport;
 
@@ -2774,6 +2775,7 @@ public class MainActivity extends Activity {
             com.google.firebase.firestore.Query page = cursor == null ? query : query.startAfter(cursor);
             List<DocumentSnapshot> documents = Tasks.await(page.get(com.google.firebase.firestore.Source.SERVER),
                     45, java.util.concurrent.TimeUnit.SECONDS).getDocuments();
+            recordFirestoreUsage(Math.max(1L, documents.size()), 0L, 0L, "report_sync");
             for (DocumentSnapshot document : documents) book.rows.put(firestoreDocumentToRow(document));
             progress.accept(book.rows.length());
             if (documents.size() < FIREBASE_REPORT_PAGE_SIZE) return book;
@@ -2789,7 +2791,9 @@ public class MainActivity extends Activity {
             java.io.BufferedWriter writer = new java.io.BufferedWriter(new java.io.OutputStreamWriter(
                     output, java.nio.charset.StandardCharsets.UTF_8));
             for (int index = 0; index < book.rows.length(); index++) {
-                writer.write(book.rows.optJSONObject(index).toString());
+                JSONObject row = book.rows.optJSONObject(index);
+                if (row == null) continue;
+                writer.write(row.toString());
                 writer.newLine();
             }
             writer.flush();
@@ -2804,6 +2808,98 @@ public class MainActivity extends Activity {
         reportSnapshotFile = file.getBaseFile();
         reportSnapshot = book;
         return message;
+    }
+
+    private void recordLocalCacheSaved(java.io.File cacheFile, Book book, boolean updateTimestamp) {
+        if (prefs == null || book == null || book.rows == null) return;
+        DemandPaymentLogic.SnapshotStats stats = DemandPaymentLogic.summarizeSnapshot(book.rows);
+        long bytes = cacheFile != null && cacheFile.exists() ? cacheFile.length() : 0L;
+        SharedPreferences.Editor editor = prefs.edit()
+                .putLong("fs_cache_total", stats.totalRecords)
+                .putLong("fs_cache_online", stats.onlineRecords)
+                .putLong("fs_cache_offline", stats.offlineRecords)
+                .putLong("fs_cache_bytes", bytes);
+        if (updateTimestamp) editor.putLong("fs_cache_last_sync", System.currentTimeMillis());
+        editor.apply();
+    }
+
+    private void recordFirestoreUsage(long reads, long writes, long deletes, String category) {
+        if (prefs == null) return;
+        if (reads <= 0 && writes <= 0 && deletes <= 0) return;
+        synchronized (usageLock) {
+            String today = FirestoreUsageTracker.quotaDayKey(System.currentTimeMillis());
+            String savedDay = prefs.getString("fs_usage_day", "");
+            boolean reset = !today.equals(savedDay);
+            long curReads = reset ? 0L : prefs.getLong("fs_usage_reads", 0L);
+            long curWrites = reset ? 0L : prefs.getLong("fs_usage_writes", 0L);
+            long curDeletes = reset ? 0L : prefs.getLong("fs_usage_deletes", 0L);
+            long searchReads = reset ? 0L : prefs.getLong("fs_usage_search_reads", 0L);
+            long reportReads = reset ? 0L : prefs.getLong("fs_usage_report_reads", 0L);
+            long payReads = reset ? 0L : prefs.getLong("fs_usage_pay_reads", 0L);
+            long payWrites = reset ? 0L : prefs.getLong("fs_usage_pay_writes", 0L);
+            long uploadWrites = reset ? 0L : prefs.getLong("fs_usage_upload_writes", 0L);
+
+            curReads += Math.max(0L, reads);
+            curWrites += Math.max(0L, writes);
+            curDeletes += Math.max(0L, deletes);
+            if ("search".equals(category)) searchReads += Math.max(0L, reads);
+            else if ("report_sync".equals(category)) reportReads += Math.max(0L, reads);
+            else if ("payment_sync".equals(category)) {
+                payReads += Math.max(0L, reads);
+                payWrites += Math.max(0L, writes);
+            } else if ("upload".equals(category)) {
+                uploadWrites += Math.max(0L, writes);
+            }
+
+            prefs.edit()
+                    .putString("fs_usage_day", today)
+                    .putLong("fs_usage_reads", curReads)
+                    .putLong("fs_usage_writes", curWrites)
+                    .putLong("fs_usage_deletes", curDeletes)
+                    .putLong("fs_usage_search_reads", searchReads)
+                    .putLong("fs_usage_report_reads", reportReads)
+                    .putLong("fs_usage_pay_reads", payReads)
+                    .putLong("fs_usage_pay_writes", payWrites)
+                    .putLong("fs_usage_upload_writes", uploadWrites)
+                    .apply();
+        }
+    }
+
+    private FirestoreUsageTracker.DailyUsage readFirestoreUsage() {
+        synchronized (usageLock) {
+            String today = FirestoreUsageTracker.quotaDayKey(System.currentTimeMillis());
+            String savedDay = prefs.getString("fs_usage_day", "");
+            boolean sameDay = today.equals(savedDay);
+            long fileBytes = prefs.getLong("fs_cache_bytes", 0L);
+            if (cloudDb != null && firebaseAuth != null && firebaseAuth.getCurrentUser() != null) {
+                try {
+                    java.io.File cacheFile = firebaseReportCache(firestoreRecordsPath(), "demand-report-").getBaseFile();
+                    if (cacheFile.exists()) fileBytes = cacheFile.length();
+                } catch (Exception ignored) {}
+            }
+            return new FirestoreUsageTracker.DailyUsage(
+                    today,
+                    sameDay ? prefs.getLong("fs_usage_reads", 0L) : 0L,
+                    sameDay ? prefs.getLong("fs_usage_writes", 0L) : 0L,
+                    sameDay ? prefs.getLong("fs_usage_deletes", 0L) : 0L,
+                    sameDay ? prefs.getLong("fs_usage_search_reads", 0L) : 0L,
+                    sameDay ? prefs.getLong("fs_usage_report_reads", 0L) : 0L,
+                    sameDay ? prefs.getLong("fs_usage_pay_reads", 0L) : 0L,
+                    sameDay ? prefs.getLong("fs_usage_pay_writes", 0L) : 0L,
+                    sameDay ? prefs.getLong("fs_usage_upload_writes", 0L) : 0L,
+                    prefs.getLong("fs_cache_total", 0L),
+                    prefs.getLong("fs_cache_online", 0L),
+                    prefs.getLong("fs_cache_offline", 0L),
+                    fileBytes,
+                    prefs.getLong("fs_cache_last_sync", 0L)
+            );
+        }
+    }
+
+    private String formatSyncTimestamp(long epochMs) {
+        if (epochMs <= 0) return "ఇంకా Sync చేయలేదు";
+        return new java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
+                .format(new Date(epochMs));
     }
 
     private static Book readSavedFirebaseReport(String path, android.util.AtomicFile file) {
@@ -3331,12 +3427,148 @@ public class MainActivity extends Activity {
             } else showAccountEntry(true);
         });
         addMenuItem(panel, "☁  Excel ఫైల్‌ను Firestore‌కు upload చేయండి", this::showFirestoreImportPicker);
+        addMenuItem(panel, "📊  Firestore Usage (వినియోగం)", this::showFirestoreUsageScreen);
         addMenuItem(panel, "🗑  Firestore Cloud Sync Delete", this::openFirestoreDeleteAuthentication);
         addMenuItem(panel, "⟳  Firestore records refresh చేయండి", () -> {
             returnToMainScreen();
             selectSource(SOURCE_FIRESTORE, false); stopFirestoreListener(); activateFirestoreMode(true);
         });
         addMenuItem(panel, "⬇  Firestore records CSVగా export చేయండి", () -> { returnToMainScreen(); exportFirestoreReport(); });
+    }
+
+    private void addUsageQuotaCard(LinearLayout parent, String title, long used, long limit, int pct, String unit) {
+        long remaining = Math.max(0L, limit - used);
+        int barColor = pct >= 85 ? Color.rgb(185, 48, 48)
+                : pct >= 60 ? Color.rgb(205, 130, 18) : Color.rgb(24, 105, 76);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.setBackground(shape(Color.WHITE, dp(12), Color.rgb(220, 232, 224)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = dp(10);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(label(title, 15, Color.rgb(25, 75, 52), true), new LinearLayout.LayoutParams(0, -2, 1));
+        head.addView(label(pct + "%", 15, barColor, true));
+        card.addView(head);
+
+        java.text.NumberFormat nf = java.text.NumberFormat.getIntegerInstance(new Locale("en", "IN"));
+        TextView counts = label("వాడినవి (Used): " + nf.format(used) + " " + unit
+                + "   ·   మిగిలినవి (Unused): " + nf.format(remaining) + " " + unit
+                + "\nరోజువారీ పరిమితి (Free Daily Limit): " + nf.format(limit) + " " + unit,
+                13, Color.rgb(55, 70, 61), false);
+        counts.setPadding(0, dp(5), 0, dp(8));
+        card.addView(counts);
+
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgress(pct);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            bar.setProgressTintList(android.content.res.ColorStateList.valueOf(barColor));
+        }
+        card.addView(bar, new LinearLayout.LayoutParams(-1, dp(10)));
+        parent.addView(card, lp);
+    }
+
+    private void showFirestoreUsageScreen() {
+        LinearLayout panel = openReportPage("Firestore Usage", () -> showMenu(MenuSection.FIREBASE));
+        FirestoreUsageTracker.DailyUsage usage = readFirestoreUsage();
+        java.text.NumberFormat nf = java.text.NumberFormat.getIntegerInstance(new Locale("en", "IN"));
+
+        String accountText = (firebaseAuth != null && firebaseAuth.getCurrentUser() != null)
+                ? "ఖాతా: " + firebaseAuth.getCurrentUser().getEmail()
+                : "ఖాతా: Sign in చేయలేదు";
+        TextView headerInfo = label(accountText + "\nకోటా తేదీ (Firestore Daily Reset — PT): " + usage.dayKey
+                + "\nSpark ఉచిత ప్లాన్ రోజువారీ పరిమితులు ఆధారంగా ఈ యాప్ వినియోగం:", 13, Color.rgb(55, 75, 63), false);
+        headerInfo.setPadding(dp(2), dp(2), dp(2), dp(10));
+        panel.addView(headerInfo);
+
+        addUsageQuotaCard(panel, "Document Reads (చదివినవి)", usage.reads,
+                FirestoreUsageTracker.DAILY_READ_LIMIT, usage.readPercent(), "reads");
+        addUsageQuotaCard(panel, "Document Writes (రాసినవి)", usage.writes,
+                FirestoreUsageTracker.DAILY_WRITE_LIMIT, usage.writePercent(), "writes");
+        addUsageQuotaCard(panel, "Document Deletes (తొలగించినవి)", usage.deletes,
+                FirestoreUsageTracker.DAILY_DELETE_LIMIT, usage.deletePercent(), "deletes");
+
+        // Phone local cache verification & cloud storage estimate card
+        LinearLayout cacheCard = new LinearLayout(this);
+        cacheCard.setOrientation(LinearLayout.VERTICAL);
+        cacheCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        cacheCard.setBackground(shape(Color.WHITE, dp(12), Color.rgb(200, 224, 210)));
+        LinearLayout.LayoutParams cacheLp = new LinearLayout.LayoutParams(-1, -2);
+        cacheLp.bottomMargin = dp(10);
+
+        boolean hasCache = usage.cachedFileBytes > 0 || usage.cachedRecords > 0;
+        cacheCard.addView(label("ఫోన్ లోకల్ స్టోరేజ్ & క్లౌడ్ స్టోరేజ్", 15, Color.rgb(25, 75, 52), true));
+        TextView cacheStatus = label(hasCache
+                        ? "✓ డేటా ఫోన్‌లో సురక్షితంగా స్టోర్ అయి ఉంది (Paid/Unpaid ఫిల్టర్లు 0 Reads తో పనిచేస్తాయి)"
+                        : "ఇంకా ఫోన్‌లో రిపోర్ట్ డేటా సేవ్ కాలేదు — Paid లేదా Unpaid List ఓపెన్ చేసి ఒక్కసారి Sync చేయండి.",
+                13, hasCache ? Color.rgb(20, 105, 72) : Color.rgb(165, 85, 20), true);
+        cacheStatus.setPadding(0, dp(6), 0, dp(6));
+        cacheCard.addView(cacheStatus);
+
+        String storageLines = "ఫోన్‌లో సేవ్ అయిన రికార్డులు: " + nf.format(usage.cachedRecords)
+                + " (Online: " + nf.format(usage.cachedOnline) + " · Offline: " + nf.format(usage.cachedOffline) + ")"
+                + "\nఫోన్ క్యాష్ ఫైల్ పరిమాణం: " + FirestoreUsageTracker.formatBytes(usage.cachedFileBytes)
+                + "\nచివరి Sync సమయం: " + formatSyncTimestamp(usage.lastSyncEpochMs)
+                + "\nఅంచనా క్లౌడ్ స్టోరేజ్: ~" + FirestoreUsageTracker.formatBytes(usage.estimatedCloudStorageBytes())
+                + " / 1.00 GB (" + usage.storagePercent() + "%)";
+        TextView storageText = label(storageLines, 13, Color.rgb(45, 62, 52), false);
+        storageText.setPadding(0, dp(2), 0, dp(8));
+        cacheCard.addView(storageText);
+
+        ProgressBar storageBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        storageBar.setMax(100);
+        storageBar.setProgress(usage.storagePercent());
+        cacheCard.addView(storageBar, new LinearLayout.LayoutParams(-1, dp(10)));
+        panel.addView(cacheCard, cacheLp);
+
+        // Today's feature-by-feature breakdown
+        LinearLayout breakdownCard = new LinearLayout(this);
+        breakdownCard.setOrientation(LinearLayout.VERTICAL);
+        breakdownCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        breakdownCard.setBackground(shape(Color.WHITE, dp(12), Color.rgb(220, 232, 224)));
+        LinearLayout.LayoutParams bdLp = new LinearLayout.LayoutParams(-1, -2);
+        bdLp.bottomMargin = dp(12);
+        breakdownCard.addView(label("నేటి వినియోగ వివరాలు (విభాగాల వారీగా)", 15, Color.rgb(25, 75, 52), true));
+        TextView bdText = label("• సెర్చ్ Reads: " + nf.format(usage.searchReads)
+                + "\n• రిపోర్ట్ Sync Reads: " + nf.format(usage.reportSyncReads) + " (ఫిల్టర్ మార్పులు: 0 Reads)"
+                + "\n• Paid Sync: " + nf.format(usage.paymentSyncReads) + " Reads · " + nf.format(usage.paymentSyncWrites) + " Writes"
+                + "\n• Excel Upload Writes: " + nf.format(usage.uploadWrites),
+                13, Color.rgb(50, 65, 56), false);
+        bdText.setPadding(0, dp(6), 0, 0);
+        breakdownCard.addView(bdText);
+        panel.addView(breakdownCard, bdLp);
+
+        TextView resetBtn = label("నేటి వినియోగ కౌంటర్ రీసెట్ చేయండి", 14, Color.rgb(160, 45, 45), true);
+        resetBtn.setGravity(Gravity.CENTER);
+        resetBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
+        resetBtn.setBackground(shape(Color.WHITE, dp(12), Color.rgb(225, 190, 190)));
+        LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(-1, -2);
+        resetLp.bottomMargin = dp(10);
+        panel.addView(resetBtn, resetLp);
+        resetBtn.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("కౌంటర్ రీసెట్ చేయాలా?")
+                .setMessage("ఇది ఈ ఫోన్‌లో చూపించే నేటి వినియోగ కౌంటర్‌ను మాత్రమే 0 చేస్తుంది (Firebase డేటా మారదు).")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Reset", (d, w) -> {
+                    synchronized (usageLock) {
+                        prefs.edit()
+                                .putLong("fs_usage_reads", 0L)
+                                .putLong("fs_usage_writes", 0L)
+                                .putLong("fs_usage_deletes", 0L)
+                                .putLong("fs_usage_search_reads", 0L)
+                                .putLong("fs_usage_report_reads", 0L)
+                                .putLong("fs_usage_pay_reads", 0L)
+                                .putLong("fs_usage_pay_writes", 0L)
+                                .putLong("fs_usage_upload_writes", 0L)
+                                .apply();
+                    }
+                    showFirestoreUsageScreen();
+                }).show());
     }
 
     private AlertDialog activeBooksDialog;
@@ -4004,13 +4236,16 @@ public class MainActivity extends Activity {
     private Task<Void> deleteCloudRecordAndHistory(DocumentReference record) {
         return record.collection("history").limit(CLOUD_HISTORY_DELETE_BATCH_SIZE)
                 .get(com.google.firebase.firestore.Source.SERVER).onSuccessTask(history -> {
+                    recordFirestoreUsage(Math.max(1L, history.size()), 0L, 0L, "delete");
                     WriteBatch batch = cloudDb.batch();
                     for (DocumentSnapshot change : history.getDocuments()) batch.delete(change.getReference());
+                    long deleteCount = history.size() + (history.size() < CLOUD_HISTORY_DELETE_BATCH_SIZE ? 1L : 0L);
                     if (history.size() < CLOUD_HISTORY_DELETE_BATCH_SIZE) {
                         batch.delete(record);
-                        return batch.commit();
+                        return batch.commit().addOnSuccessListener(ignored -> recordFirestoreUsage(0L, 0L, deleteCount, "delete"));
                     }
-                    return batch.commit().onSuccessTask(ignored -> deleteCloudRecordAndHistory(record));
+                    return batch.commit().addOnSuccessListener(ignored -> recordFirestoreUsage(0L, 0L, deleteCount, "delete"))
+                            .onSuccessTask(ignored -> deleteCloudRecordAndHistory(record));
                 });
     }
 
@@ -4318,6 +4553,7 @@ public class MainActivity extends Activity {
         for (int i = start; i < end; i++) ids.add(rows.get(i).id);
         com.google.firebase.firestore.CollectionReference collection = cloudDb.collection(path);
         collection.whereIn(FieldPath.documentId(), ids).get().addOnSuccessListener(snapshot -> {
+            recordFirestoreUsage(Math.max(1L, snapshot.size()), 0L, 0L, "upload");
             HashSet<String> alreadyThere = new HashSet<>();
             for (DocumentSnapshot doc : snapshot.getDocuments()) alreadyThere.add(doc.getId());
             WriteBatch batch = cloudDb.batch(); int newlyAdded = 0, newlyUpdated = 0, newlySkipped = 0;
@@ -4330,7 +4566,10 @@ public class MainActivity extends Activity {
             final int batchAdded = newlyAdded;
             final int batchUpdated=newlyUpdated, batchSkipped=newlySkipped;
             Task<Void> commit = newlyAdded + newlyUpdated == 0 ? Tasks.forResult(null) : batch.commit();
-            commit.addOnSuccessListener(ignored -> uploadFirestoreChunk(path, rows, end, added+batchAdded, updated+batchUpdated, skipped+batchSkipped))
+            commit.addOnSuccessListener(ignored -> {
+                if (batchAdded + batchUpdated > 0) recordFirestoreUsage(0L, batchAdded + batchUpdated, 0L, "upload");
+                uploadFirestoreChunk(path, rows, end, added+batchAdded, updated+batchUpdated, skipped+batchSkipped);
+            })
                     .addOnFailureListener(error -> {
                         firestoreImportInProgress = false;
                         updateFirestoreImportSelection();
@@ -5248,6 +5487,7 @@ public class MainActivity extends Activity {
         status.setText("Firestore‌లో సరిపడే రికార్డులు వెతుకుతున్నాం…");
         firestoreSearchQuery(searchKey).get(com.google.firebase.firestore.Source.SERVER)
                 .addOnSuccessListener(snapshot -> {
+                    recordFirestoreUsage(Math.max(1L, snapshot.size()), 0L, 0L, "search");
                     if (requestGeneration != firestoreSearchGeneration || !searchKey.equals(activeFirestoreSearch)) return;
                     cloudLoading = false;
                     if (cloudBook == null || !firestoreRecordsPath().equals(cloudBook.collectionPath)) {
@@ -5311,6 +5551,7 @@ public class MainActivity extends Activity {
 
     private void loadFirestoreDemandReport(boolean paidReport, String rawFilter, boolean forceSync) {
         String filter = DemandPaymentLogic.normalizeFilter(rawFilter);
+        CrashReports.operation((paidReport ? "Paid" : "Unpaid") + " report open (" + filter + ")");
         if (!firebaseConfigured || firebaseAuth == null || cloudDb == null) {
             showFirebaseSetupMessage();
             return;
@@ -5324,12 +5565,6 @@ public class MainActivity extends Activity {
 
         String path = firestoreRecordsPath();
         android.util.AtomicFile file = firebaseReportCache(path, "demand-report-");
-        if (!forceSync && file.getBaseFile().equals(reportSnapshotFile) && reportSnapshot != null) {
-            showDemandReportScreen(paidReport, filter, reportSnapshot,
-                    "ఫోన్‌లో సేవ్ అయిన డేటా నుండి చూపిస్తున్నాం · ఫిల్టర్లు లోకల్‌గా పనిచేస్తాయి.");
-            return;
-        }
-
         String title = paidReport ? "Paid List Report" : "Unpaid List Report";
         LinearLayout panel = openReportPage(title, () -> showMenu(MenuSection.REPORTS));
         View loadingPage = currentScreenView;
@@ -5343,6 +5578,7 @@ public class MainActivity extends Activity {
         FIREBASE_REPORT_WORKER.execute(() -> {
             Book snapshot = forceSync ? null : readSavedFirebaseReport(path, file);
             String message = "";
+            boolean downloadedNow = false;
             boolean shouldDownload = forceSync || snapshot == null;
             if (shouldDownload) {
                 runOnUiThread(() -> {
@@ -5358,7 +5594,8 @@ public class MainActivity extends Activity {
                     }));
                     message = saveFirebaseReport(file, snapshot);
                     if (message.isEmpty()) {
-                        message = "Firebase నుండి ఫోన్‌లో సేవ్ అయింది · ఇక ఫిల్టర్లు ఫోన్ డేటా నుండే పనిచేస్తాయి.";
+                        recordLocalCacheSaved(file.getBaseFile(), snapshot, true);
+                        downloadedNow = true;
                     }
                 } catch (Exception failure) {
                     if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
@@ -5372,23 +5609,45 @@ public class MainActivity extends Activity {
                 snapshot = readSavedFirebaseReport(path, file);
                 if (snapshot != null && !message.isEmpty()) message += "\nచివరిగా సేవ్ అయిన రిపోర్ట్ చూపిస్తున్నాం.";
             }
-            String notice = snapshot == null ? message : message.isEmpty()
-                    ? "ఫోన్‌లో సేవ్ అయిన డేటా నుండి చూపిస్తున్నాం · ఫిల్టర్లు లోకల్‌గా పనిచేస్తాయి." : message;
             if (snapshot == null) {
+                final String errorNotice = message;
                 runOnUiThread(() -> {
                     if (currentScreenView != loadingPage || isDestroyed() || isFinishing()) return;
-                    status.setText(notice.isEmpty() ? "రిపోర్ట్ డౌన్‌లోడ్ చేయడానికి Sync Firebase నొక్కండి."
-                            : notice + "\nమళ్లీ ప్రయత్నించడానికి Sync Firebase నొక్కండి.");
+                    status.setText(errorNotice.isEmpty() ? "రిపోర్ట్ డౌన్‌లోడ్ చేయడానికి Sync Firebase నొక్కండి."
+                            : errorNotice + "\nమళ్లీ ప్రయత్నించడానికి Sync Firebase నొక్కండి.");
                     sync.setEnabled(true);
                 });
                 return;
             }
-            final Book loadedSnapshot = snapshot;
-            final String finalNotice = notice;
+            if (!downloadedNow && prefs.getLong("fs_cache_total", 0L) == 0L) {
+                recordLocalCacheSaved(file.getBaseFile(), snapshot, false);
+            }
             runOnUiThread(() -> {
-                if (currentScreenView != loadingPage || isDestroyed() || isFinishing()) return;
-                showDemandReportScreen(paidReport, filter, loadedSnapshot, finalNotice);
+                if (currentScreenView == loadingPage && !isDestroyed() && !isFinishing()) {
+                    status.setText("ఫోన్‌లో రిపోర్ట్ సిద్ధం చేస్తున్నాం...");
+                }
             });
+            try {
+                DemandPaymentLogic.SnapshotStats stats = DemandPaymentLogic.summarizeSnapshot(snapshot.rows);
+                DemandPaymentLogic.ReportSlice initialSlice = DemandPaymentLogic.filterDemandReport(
+                        snapshot.rows, paidReport, filter);
+                String cacheProof = "✓ ఫోన్‌లో సేవ్ ఉంది: " + stats.totalRecords + " రికార్డులు"
+                        + " (Online: " + stats.onlineRecords + " · Offline: " + stats.offlineRecords + ")"
+                        + " · ఫిల్టర్లు 0 సర్వర్ Reads తో పనిచేస్తాయి";
+                String finalNotice = message.isEmpty() ? cacheProof : (message + "\n" + cacheProof);
+                final Book loadedSnapshot = snapshot;
+                runOnUiThread(() -> {
+                    if (currentScreenView != loadingPage || isDestroyed() || isFinishing()) return;
+                    showDemandReportScreen(paidReport, initialSlice, loadedSnapshot, finalNotice);
+                });
+            } catch (Throwable failure) {
+                android.util.Log.e("DemandReport", "Unable to prepare demand report", failure);
+                runOnUiThread(() -> {
+                    if (currentScreenView != loadingPage || isDestroyed() || isFinishing()) return;
+                    status.setText("రిపోర్ట్ తయారు చేయడంలో సమస్య వచ్చింది. మళ్లీ ప్రయత్నించండి.");
+                    sync.setEnabled(true);
+                });
+            }
         });
     }
 
@@ -5502,10 +5761,13 @@ public class MainActivity extends Activity {
         return badge;
     }
 
-    private void showDemandReportScreen(boolean paidReport, String initialFilter, Book fullSnapshot, String syncNotice) {
-        final String[] activeFilter = { DemandPaymentLogic.normalizeFilter(initialFilter) };
-        final DemandPaymentLogic.ReportSlice[] currentSlice = { null };
-        final ArrayList<DemandPaymentLogic.ReportItem> visibleItems = new ArrayList<>();
+    private void showDemandReportScreen(boolean paidReport, DemandPaymentLogic.ReportSlice initialSlice,
+            Book fullSnapshot, String syncNotice) {
+        CrashReports.operation((paidReport ? "Paid" : "Unpaid") + " report render (" + initialSlice.filter + ")");
+        final String[] activeFilter = { initialSlice.filter };
+        final DemandPaymentLogic.ReportSlice[] currentSlice = { initialSlice };
+        final ArrayList<DemandPaymentLogic.ReportItem> visibleItems = new ArrayList<>(initialSlice.items);
+        final int[] filterGeneration = { 0 };
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -5514,7 +5776,7 @@ public class MainActivity extends Activity {
 
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(10));
+        toolbar.setPadding(dp(14), dp(BACK_TOOLBAR_TOP_PADDING_DP), dp(14), dp(8));
         TextView back = label("‹",34,Color.rgb(35,45,42),true);
         back.setGravity(Gravity.CENTER);
         back.setBackground(shape(Color.WHITE,dp(12),Color.rgb(230,233,232)));
@@ -5529,7 +5791,7 @@ public class MainActivity extends Activity {
         // Instant local filter bar: All (Total) | Online | Offline — filters phone snapshot without server calls.
         LinearLayout filterBar = new LinearLayout(this);
         filterBar.setOrientation(LinearLayout.HORIZONTAL);
-        filterBar.setPadding(dp(14), dp(2), dp(14), dp(8));
+        filterBar.setPadding(dp(14), dp(2), dp(14), dp(6));
         String[] filterValues = {
                 DemandPaymentLogic.FILTER_ALL,
                 DemandPaymentLogic.FILTER_ONLINE,
@@ -5540,7 +5802,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < filterValues.length; i++) {
             TextView button = label(filterLabels[i], 14, Color.rgb(35, 80, 56), true);
             button.setGravity(Gravity.CENTER);
-            button.setPadding(dp(8), dp(10), dp(8), dp(10));
+            button.setPadding(dp(8), dp(9), dp(8), dp(9));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
             if (i > 0) lp.leftMargin = dp(8);
             filterBar.addView(button, lp);
@@ -5548,10 +5810,35 @@ public class MainActivity extends Activity {
         }
         page.addView(filterBar);
 
-        addMenuItem(page, "Sync Firebase", () -> loadFirestoreDemandReport(paidReport, activeFilter[0], true));
+        // Compact action row: Sync Firebase + Duplicate Entries (preserves list height on small phones)
+        LinearLayout toolsRow = new LinearLayout(this);
+        toolsRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolsRow.setPadding(dp(14), dp(2), dp(14), dp(4));
+        TextView syncBtn = label("⟳ Sync Firebase", 13, Color.rgb(25, 75, 52), true);
+        syncBtn.setGravity(Gravity.CENTER);
+        syncBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        syncBtn.setBackground(shape(Color.WHITE, dp(10), Color.rgb(208, 221, 213)));
+        syncBtn.setOnClickListener(v -> loadFirestoreDemandReport(paidReport, activeFilter[0], true));
+        LinearLayout.LayoutParams syncLp = new LinearLayout.LayoutParams(0, -2, 1);
+        syncLp.rightMargin = dp(6);
+        toolsRow.addView(syncBtn, syncLp);
+
+        TextView duplicateButton = label("డబుల్ ఎంట్రీలు", 13, Color.rgb(25, 75, 52), true);
+        duplicateButton.setGravity(Gravity.CENTER);
+        duplicateButton.setPadding(dp(8), dp(8), dp(8), dp(8));
+        duplicateButton.setBackground(shape(Color.WHITE, dp(10), Color.rgb(208, 221, 213)));
+        duplicateButton.setOnClickListener(v -> {
+            DemandPaymentLogic.ReportSlice slice = currentSlice[0];
+            if (slice != null) showDuplicateReport(fullSnapshot, slice.duplicates, paidReport, activeFilter[0]);
+        });
+        LinearLayout.LayoutParams dupLp = new LinearLayout.LayoutParams(0, -2, 1);
+        dupLp.leftMargin = dp(6);
+        toolsRow.addView(duplicateButton, dupLp);
+        page.addView(toolsRow);
+
         if (!syncNotice.isEmpty()) {
-            TextView noticeView = label(syncNotice, 13, 0xff34483b, false);
-            noticeView.setPadding(dp(18), dp(2), dp(18), dp(4));
+            TextView noticeView = label(syncNotice, 12, 0xff2f523e, false);
+            noticeView.setPadding(dp(16), dp(2), dp(16), dp(2));
             page.addView(noticeView);
         }
 
@@ -5566,17 +5853,13 @@ public class MainActivity extends Activity {
 
         LinearLayout summaryBox = new LinearLayout(this);
         summaryBox.setOrientation(LinearLayout.VERTICAL);
-        summaryBox.setPadding(dp(18),dp(6),dp(18),dp(8));
-        TextView totalView = label("",18,paidReport?Color.rgb(24,105,76):Color.rgb(160,45,45),true);
-        totalView.setPadding(dp(2),dp(2),dp(2),dp(4));
+        summaryBox.setPadding(dp(16),dp(4),dp(16),dp(6));
+        TextView totalView = label("",17,paidReport?Color.rgb(24,105,76):Color.rgb(160,45,45),true);
+        totalView.setPadding(dp(2),dp(2),dp(2),dp(2));
         summaryBox.addView(totalView);
-        TextView summaryView = label("", 14, Color.rgb(35, 80, 56), true);
-        summaryView.setPadding(dp(2), dp(2), dp(2), dp(6));
+        TextView summaryView = label("", 13, Color.rgb(35, 80, 56), true);
+        summaryView.setPadding(dp(2), dp(2), dp(2), dp(2));
         summaryBox.addView(summaryView);
-        TextView duplicateButton = addMenuItem(summaryBox, "డబుల్ ఎంట్రీలు", () -> {
-            DemandPaymentLogic.ReportSlice slice = currentSlice[0];
-            if (slice != null) showDuplicateReport(fullSnapshot, slice.duplicates, paidReport, activeFilter[0]);
-        });
         page.addView(summaryBox);
 
         TextView emptyView = label("No records found", 14, Color.GRAY, false);
@@ -5588,7 +5871,7 @@ public class MainActivity extends Activity {
         ListView list = new ListView(this);
         list.setDivider(null);
         list.setDividerHeight(dp(8));
-        list.setPadding(dp(14),dp(6),dp(14),dp(12));
+        list.setPadding(dp(14),dp(4),dp(14),dp(10));
         list.setClipToPadding(false);
         list.setBackgroundColor(Color.TRANSPARENT);
         BaseAdapter adapter = new BaseAdapter() {
@@ -5608,11 +5891,10 @@ public class MainActivity extends Activity {
                 }
                 DemandPaymentLogic.ReportItem item = visibleItems.get(position);
                 JSONObject record = item.record;
-                String serial = recordField(record,"S.NO","S No","Serial No","SR No");
-                if (serial.isEmpty()) serial = String.valueOf(position + 1);
-                String house = houseNumber(record);
+                String serial = item.serialNo.isEmpty() ? String.valueOf(position + 1) : item.serialNo;
+                String house = item.houseNo;
                 String assessment = item.assessmentNo;
-                String owner = ownerName(record);
+                String owner = item.ownerName;
 
                 LinearLayout topRow = new LinearLayout(MainActivity.this);
                 topRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -5641,7 +5923,7 @@ public class MainActivity extends Activity {
         list.setAdapter(adapter);
         page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        Runnable applyLocalFilter = () -> {
+        java.util.function.Consumer<DemandPaymentLogic.ReportSlice> renderSlice = slice -> {
             for (int i = 0; i < filterValues.length; i++) {
                 boolean selected = filterValues[i].equals(activeFilter[0]);
                 filterButtons[i].setBackground(shape(
@@ -5650,8 +5932,6 @@ public class MainActivity extends Activity {
                         selected ? Color.rgb(24, 105, 76) : Color.rgb(208, 221, 213)));
                 filterButtons[i].setTextColor(selected ? Color.WHITE : uiText(Color.rgb(35, 80, 56)));
             }
-            DemandPaymentLogic.ReportSlice slice = DemandPaymentLogic.filterDemandReport(
-                    fullSnapshot.rows, paidReport, activeFilter[0]);
             currentSlice[0] = slice;
             visibleItems.clear();
             visibleItems.addAll(slice.items);
@@ -5666,27 +5946,53 @@ public class MainActivity extends Activity {
                     ? " · House No. ప్రామాణికం" : "";
             summaryView.setText(modePrefix + (paidReport ? " Paid List" : " Unpaid List")
                     + " · " + slice.items.size() + " రికార్డులు" + houseStandardNote);
-            duplicateButton.setText("డబుల్ ఎంట్రీలు · " + slice.duplicates.size() + " సమూహాలు");
+            duplicateButton.setText("డబుల్ ఎంట్రీలు (" + slice.duplicates.size() + ")");
 
             boolean isEmpty = visibleItems.isEmpty();
             emptyView.setVisibility(isEmpty ? View.VISIBLE : View.GONE);
             list.setVisibility(isEmpty ? View.GONE : View.VISIBLE);
         };
 
+        renderSlice.accept(initialSlice);
+
         for (int i = 0; i < filterValues.length; i++) {
             final String chosen = filterValues[i];
             filterButtons[i].setOnClickListener(v -> {
                 if (chosen.equals(activeFilter[0])) return;
                 activeFilter[0] = chosen;
-                applyLocalFilter.run();
+                int gen = ++filterGeneration[0];
+                for (int j = 0; j < filterValues.length; j++) {
+                    boolean selected = filterValues[j].equals(chosen);
+                    filterButtons[j].setBackground(shape(
+                            selected ? Color.rgb(24, 105, 76) : Color.WHITE,
+                            dp(10),
+                            selected ? Color.rgb(24, 105, 76) : Color.rgb(208, 221, 213)));
+                    filterButtons[j].setTextColor(selected ? Color.WHITE : uiText(Color.rgb(35, 80, 56)));
+                }
+                summaryView.setText("ఫిల్టర్ అవుతోంది...");
+                FIREBASE_REPORT_WORKER.execute(() -> {
+                    try {
+                        DemandPaymentLogic.ReportSlice nextSlice = DemandPaymentLogic.filterDemandReport(
+                                fullSnapshot.rows, paidReport, chosen);
+                        runOnUiThread(() -> {
+                            if (gen != filterGeneration[0] || currentScreenView != page || isDestroyed() || isFinishing()) return;
+                            renderSlice.accept(nextSlice);
+                        });
+                    } catch (Throwable failure) {
+                        android.util.Log.e("DemandReport", "Filter failed", failure);
+                        runOnUiThread(() -> {
+                            if (currentScreenView != page || isDestroyed() || isFinishing()) return;
+                            Toast.makeText(this, "ఫిల్టర్ చేయడంలో సమస్య వచ్చింది", Toast.LENGTH_SHORT).show();
+                        });
+                    }
+                });
             });
         }
-        applyLocalFilter.run();
 
         TextView close = label("Close",16,Color.WHITE,true);
         close.setGravity(Gravity.CENTER); close.setBackground(shape(Color.rgb(24,105,76),dp(14),0));
-        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(-1,dp(50));
-        closeParams.setMargins(dp(16),dp(6),dp(16),dp(12));
+        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(-1,dp(48));
+        closeParams.setMargins(dp(16),dp(4),dp(16),dp(10));
         page.addView(close,closeParams);
         close.setOnClickListener(v -> returnToMainScreen());
         showFullScreenPage(page,null);
@@ -5958,6 +6264,7 @@ public class MainActivity extends Activity {
         history.put("timestamp", FieldValue.serverTimestamp());
         batch.set(recordRef.collection("history").document(), history);
         batch.commit().addOnSuccessListener(ignored -> {
+            recordFirestoreUsage(0L, 2L, 0L, "payment_sync");
             for (Map.Entry<String, String> change : changes.entrySet()) {
                 try { record.put(change.getKey(), change.getValue()); } catch (Exception ignoredPut) {}
             }
@@ -6022,6 +6329,7 @@ public class MainActivity extends Activity {
 
         collection.whereEqualTo("houseNumberNormalized",normalizedHouse)
                 .get(com.google.firebase.firestore.Source.SERVER).addOnSuccessListener(snapshot->{
+            recordFirestoreUsage(Math.max(1L, snapshot.size()), 0L, 0L, "payment_sync");
             LinkedHashMap<String,DocumentSnapshot> matchesById=new LinkedHashMap<>();
             for(DocumentSnapshot document:snapshot.getDocuments()){
                 JSONObject candidate=firestoreFieldsAsJson(document);
@@ -6062,6 +6370,7 @@ public class MainActivity extends Activity {
                 extraLookups.add(collection.document(extraId).get(com.google.firebase.firestore.Source.SERVER));
             }
             Tasks.whenAllComplete(extraLookups).addOnSuccessListener(tasks->{
+                recordFirestoreUsage(extraLookups.size(), 0L, 0L, "payment_sync");
                 for(Task<?> completed:tasks){
                     if(!completed.isSuccessful()) continue;
                     Object result=completed.getResult();
@@ -6126,7 +6435,10 @@ public class MainActivity extends Activity {
             if(cached==null || cached.rows==null) return;
             int patched=DemandPaymentLogic.applyPaymentSyncToSnapshot(
                     cached.rows,sourceRecord,sharedCopy,sourceDocumentId,sourceOnlyCopy);
-            if(patched>0) saveFirebaseReport(file,cached);
+            if(patched>0){
+                saveFirebaseReport(file,cached);
+                recordLocalCacheSaved(file.getBaseFile(),cached,false);
+            }
         });
     }
 
@@ -6178,7 +6490,10 @@ public class MainActivity extends Activity {
             history.put("timestamp",FieldValue.serverTimestamp());
             batch.set(cloudDb.collection(collectionPath).document(document.getId()).collection("history").document(),history);
         }
-        batch.commit().addOnSuccessListener(ignored->commitFirestorePaymentChunk(collectionPath,matches,sourceDocumentId,sharedChanges,sourceOnlyChanges,end,updated+(end-start),completion))
+        batch.commit().addOnSuccessListener(ignored->{
+            recordFirestoreUsage(0L, 2L * (end - start), 0L, "payment_sync");
+            commitFirestorePaymentChunk(collectionPath,matches,sourceDocumentId,sharedChanges,sourceOnlyChanges,end,updated+(end-start),completion);
+        })
                 .addOnFailureListener(error->completion.onComplete(updated,error.getLocalizedMessage()));
     }
 
