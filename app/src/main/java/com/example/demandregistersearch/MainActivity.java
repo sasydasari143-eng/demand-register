@@ -6205,7 +6205,7 @@ public class MainActivity extends Activity {
         TextView receiptLabel=label("Receipt Book No",14,Color.rgb(70,80,75),true);
         receiptRow.addView(receiptLabel,new LinearLayout.LayoutParams(dp(125),-2));
         EditText receiptInput=new EditText(this); receiptInput.setSingleLine(true);
-        receiptInput.setHint("Enter receipt number");
+        receiptInput.setHint("Optional");
         receiptInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         String savedReceipt=record.optString("Receipt Book No","");
         if(savedReceipt.isEmpty()) savedReceipt=record.optString("Receipt No","");
@@ -6218,7 +6218,7 @@ public class MainActivity extends Activity {
         TextView paidAmountLabel=label("Paid Amount",14,Color.rgb(70,80,75),true);
         paidAmountRow.addView(paidAmountLabel,new LinearLayout.LayoutParams(dp(125),-2));
         EditText paidAmountInput=new EditText(this); paidAmountInput.setSingleLine(true);
-        paidAmountInput.setHint("Enter amount paid");
+        paidAmountInput.setHint("Optional");
         paidAmountInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
         paidAmountInput.setText(recordField(record,"Paid Amount","Amount Paid","Amount Collected","Payment Amount"));
         paidAmountRow.addView(paidAmountInput,new LinearLayout.LayoutParams(0,dp(52),1));
@@ -6326,16 +6326,8 @@ public class MainActivity extends Activity {
             if(paidSelected==paidNo.getId()) paidValue="No";
             if(paidSelected==paidYes.getId()){
                 receiptNumber=receiptInput.getText().toString().trim();
-                if(receiptNumber.isEmpty() && !isPaidYes(record)){
-                    receiptInput.setError("Receipt Book Number నమోదు చేయండి");
-                    return;
-                }
                 if(receiptNumber.isEmpty()) receiptNumber=null;
                 paidAmount=paidAmountInput.getText().toString().trim();
-                if(paidAmount.isEmpty() && !isPaidYes(record)){
-                    paidAmountInput.setError("చెల్లించిన మొత్తాన్ని నమోదు చేయండి");
-                    return;
-                }
                 if(paidAmount.isEmpty()) paidAmount=null;
                 if(paidAmount!=null){
                     try { Double.parseDouble(paidAmount); }
