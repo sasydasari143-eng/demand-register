@@ -3217,6 +3217,7 @@ public class MainActivity extends Activity {
     }
 
     private void addSettingsMenu(LinearLayout panel) {
+        addMenuItem(panel, "GP Server URL (Reports)", this::showGpServerSettingsDialog);
         addMenuItem(panel, "Crash Report", this::showCrashReport);
         addMenuItem(panel, "About", this::showAbout);
         addMenuItem(panel, "Check for Update", this::checkForUpdate);
@@ -5549,6 +5550,73 @@ public class MainActivity extends Activity {
         loadFirestoreDemandReport(paidReport, filter, false);
     }
 
+    private void showGpServerSettingsDialog() {
+        String current = prefs.getString(GpServerClient.PREF_URL, "");
+        EditText input = new EditText(this);
+        input.setHint("https://demand-api.yourdomain.com");
+        input.setSingleLine(true);
+        input.setText(current);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(12), dp(18), dp(6));
+        box.addView(label("Paid / Unpaid Reports GP Server ను వాడతాయి (0 Firestore Reads). Daily Search Firestore లోనే ఉంటుంది.",
+                13, Color.rgb(60, 80, 70), false));
+        box.addView(input);
+        new AlertDialog.Builder(this)
+                .setTitle("GP Server URL (Reports)")
+                .setView(box)
+                .setPositiveButton("Save & Test", (d, w) -> {
+                    String url = GpServerClient.normalizeBaseUrl(input.getText().toString());
+                    if (url.isEmpty()) {
+                        prefs.edit().remove(GpServerClient.PREF_URL).apply();
+                        Toast.makeText(this, "GP Server URL తొలగించబడింది.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (!GpServerClient.isValidBaseUrl(url)) {
+                        Toast.makeText(this, "సరైన HTTPS URL నమోదు చేయండి.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    prefs.edit().putString(GpServerClient.PREF_URL, url).apply();
+                    FIREBASE_REPORT_WORKER.execute(() -> {
+                        try {
+                            String info = GpServerClient.checkHealth(url);
+                            runOnUiThread(() -> Toast.makeText(this,
+                                    "GP Server కనెక్ట్ అయింది: " + info, Toast.LENGTH_LONG).show());
+                        } catch (Exception err) {
+                            runOnUiThread(() -> Toast.makeText(this,
+                                    "సేవ్ అయింది, కానీ కనెక్ట్ కాలేదు: " + err.getMessage(), Toast.LENGTH_LONG).show());
+                        }
+                    });
+                })
+                .setNeutralButton("Clear", (d, w) -> {
+                    prefs.edit().remove(GpServerClient.PREF_URL).apply();
+                    Toast.makeText(this, "GP Server URL క్లియర్ అయింది.", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void syncPaymentToGpServerAsync(String recordId,
+                                            String houseNumber,
+                                            Map<String, String> changes,
+                                            Map<String, String> sharedChanges) {
+        String serverUrl = GpServerClient.normalizeBaseUrl(prefs.getString(GpServerClient.PREF_URL, ""));
+        if (serverUrl.isEmpty() || !GpServerClient.isValidBaseUrl(serverUrl)) return;
+        if (firebaseAuth == null || firebaseAuth.getCurrentUser() == null) return;
+        String key = panchayatKey();
+        firebaseAuth.getCurrentUser().getIdToken(false).addOnSuccessListener(result -> {
+            String token = result.getToken();
+            if (token == null || token.isEmpty()) return;
+            FIREBASE_REPORT_WORKER.execute(() -> {
+                try {
+                    GpServerClient.syncHouseUpdate(serverUrl, token, key, recordId, houseNumber, changes, sharedChanges);
+                } catch (Exception err) {
+                    android.util.Log.w("GpServerSync", "Could not mirror payment update to GP Server: " + err.getMessage());
+                }
+            });
+        });
+    }
+
     private void loadFirestoreDemandReport(boolean paidReport, String rawFilter, boolean forceSync) {
         String filter = DemandPaymentLogic.normalizeFilter(rawFilter);
         CrashReports.operation((paidReport ? "Paid" : "Unpaid") + " report open (" + filter + ")");
@@ -5563,17 +5631,81 @@ public class MainActivity extends Activity {
             return;
         }
 
+        String gpServerUrl = GpServerClient.normalizeBaseUrl(prefs.getString(GpServerClient.PREF_URL, ""));
+        boolean useGpServer = !gpServerUrl.isEmpty() && GpServerClient.isValidBaseUrl(gpServerUrl);
         String path = firestoreRecordsPath();
+        String pKey = panchayatKey();
         android.util.AtomicFile file = firebaseReportCache(path, "demand-report-");
         String title = paidReport ? "Paid List Report" : "Unpaid List Report";
         LinearLayout panel = openReportPage(title, () -> showMenu(MenuSection.REPORTS));
         View loadingPage = currentScreenView;
-        TextView status = label(forceSync ? "Firebase నుండి డౌన్‌లోడ్ అవుతోంది..." : "ఫోన్‌లో సేవ్ అయిన డేటా తెరుస్తున్నాం...",
+        TextView status = label(
+                useGpServer
+                        ? "GP Server నుండి రిపోర్ట్ లోడ్ అవుతోంది (0 Firestore Reads)..."
+                        : (forceSync ? "Firebase నుండి డౌన్‌లోడ్ అవుతోంది..." : "ఫోన్‌లో సేవ్ అయిన డేటా తెరుస్తున్నాం..."),
                 15, 0xff34483b, false);
         panel.addView(status);
-        TextView sync = addMenuItem(panel, "Sync Firebase",
+        TextView sync = addMenuItem(panel, useGpServer ? "Refresh GP Server" : "Sync Firebase",
                 () -> loadFirestoreDemandReport(paidReport, filter, true));
         sync.setEnabled(false);
+
+        if (useGpServer) {
+            firebaseAuth.getCurrentUser().getIdToken(false).addOnSuccessListener(tokenResult -> {
+                String token = tokenResult.getToken();
+                FIREBASE_REPORT_WORKER.execute(() -> {
+                    Book snapshot = null;
+                    String message = "";
+                    try {
+                        GpServerClient.ReportPayload payload = GpServerClient.fetchAllRecords(gpServerUrl, token, pKey);
+                        snapshot = new Book("GP Server", "gpserver:" + pKey, payload.rows, payload.headers);
+                        snapshot.firestore = true;
+                        snapshot.collectionPath = path;
+                        saveFirebaseReport(file, snapshot);
+                        recordLocalCacheSaved(file.getBaseFile(), snapshot, false);
+                    } catch (Exception failure) {
+                        android.util.Log.e("DemandReport", "GP Server report fetch failed", failure);
+                        message = "GP Server కనెక్ట్ కాలేదు: " + (failure.getMessage() == null ? "Error" : failure.getMessage());
+                        snapshot = readSavedFirebaseReport(path, file);
+                        if (snapshot != null) message += "\nచివరిగా సేవ్ అయిన కాష్ చూపిస్తున్నాం.";
+                    }
+                    if (snapshot == null) {
+                        final String err = message;
+                        runOnUiThread(() -> {
+                            if (currentScreenView != loadingPage || isDestroyed() || isFinishing()) return;
+                            status.setText(err + "\nమళ్లీ ప్రయత్నించడానికి Refresh GP Server నొక్కండి.");
+                            sync.setEnabled(true);
+                        });
+                        return;
+                    }
+                    try {
+                        DemandPaymentLogic.SnapshotStats stats = DemandPaymentLogic.summarizeSnapshot(snapshot.rows);
+                        DemandPaymentLogic.ReportSlice initialSlice = DemandPaymentLogic.filterDemandReport(
+                                snapshot.rows, paidReport, filter);
+                        String info = "✓ GP Server (0 Firestore Reads): " + stats.totalRecords + " రికార్డులు"
+                                + " (Online: " + stats.onlineRecords + " · Offline: " + stats.offlineRecords + ")";
+                        String finalNotice = message.isEmpty() ? info : (message + "\n" + info);
+                        final Book loadedSnapshot = snapshot;
+                        runOnUiThread(() -> {
+                            if (currentScreenView != loadingPage || isDestroyed() || isFinishing()) return;
+                            showDemandReportScreen(paidReport, initialSlice, loadedSnapshot, finalNotice);
+                        });
+                    } catch (Throwable failure) {
+                        runOnUiThread(() -> {
+                            if (currentScreenView != loadingPage || isDestroyed() || isFinishing()) return;
+                            status.setText("రిపోర్ట్ తయారు చేయడంలో సమస్య వచ్చింది.");
+                            sync.setEnabled(true);
+                        });
+                    }
+                });
+            }).addOnFailureListener(err -> {
+                if (currentScreenView == loadingPage && !isDestroyed() && !isFinishing()) {
+                    status.setText("లాగిన్ టోకెన్ పొందలేకపోయాం: " + err.getLocalizedMessage());
+                    sync.setEnabled(true);
+                }
+            });
+            return;
+        }
+
         com.google.firebase.firestore.CollectionReference collection = cloudDb.collection(path);
         FIREBASE_REPORT_WORKER.execute(() -> {
             Book snapshot = forceSync ? null : readSavedFirebaseReport(path, file);
@@ -6268,6 +6400,10 @@ public class MainActivity extends Activity {
             for (Map.Entry<String, String> change : changes.entrySet()) {
                 try { record.put(change.getKey(), change.getValue()); } catch (Exception ignoredPut) {}
             }
+            LinkedHashMap<String, String> sharedOnly = new LinkedHashMap<>();
+            if (changes.containsKey("Paid")) sharedOnly.put("Paid", changes.get("Paid"));
+            if (changes.containsKey("Mobile Number")) sharedOnly.put("Mobile Number", changes.get("Mobile Number"));
+            syncPaymentToGpServerAsync(documentId, houseNumber(record), changes, sharedOnly);
             Toast.makeText(this, successMessage, Toast.LENGTH_LONG).show();
             if (onSaved != null) onSaved.run();
         }).addOnFailureListener(error -> Toast.makeText(this,
@@ -6416,6 +6552,9 @@ public class MainActivity extends Activity {
             StringBuilder localIssues=new StringBuilder();
             int excelUpdated=updateMatchingExcelBooks(sourceBook,sourceRecord,sharedChanges,sourceOnlyChanges,localIssues);
             patchLocalDemandReportCache(collectionPath,sourceRecord,sourceDocumentId,sharedChanges,sourceOnlyChanges);
+            LinkedHashMap<String, String> combinedChanges = new LinkedHashMap<>(sharedChanges);
+            combinedChanges.putAll(sourceOnlyChanges);
+            syncPaymentToGpServerAsync(sourceDocumentId, houseNumber(sourceRecord), combinedChanges, sharedChanges);
             returnToMainScreen();
             String message="Paid వివరాలు sync అయ్యాయి · Firestore records: "+updated+" · Excel rows: "+excelUpdated;
             if(localIssues.length()>0) message+=" · Excel issue: "+localIssues;
