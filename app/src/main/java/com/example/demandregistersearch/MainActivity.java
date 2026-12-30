@@ -5661,7 +5661,7 @@ public class MainActivity extends Activity {
                         snapshot.firestore = true;
                         snapshot.collectionPath = path;
                         saveFirebaseReport(file, snapshot);
-                        recordLocalCacheSaved(file.getBaseFile(), snapshot, false);
+                        recordLocalCacheSaved(file.getBaseFile(), snapshot, true);
                     } catch (Exception failure) {
                         android.util.Log.e("DemandReport", "GP Server report fetch failed", failure);
                         message = "GP Server కనెక్ట్ కాలేదు: " + (failure.getMessage() == null ? "Error" : failure.getMessage());
@@ -5946,7 +5946,9 @@ public class MainActivity extends Activity {
         LinearLayout toolsRow = new LinearLayout(this);
         toolsRow.setOrientation(LinearLayout.HORIZONTAL);
         toolsRow.setPadding(dp(14), dp(2), dp(14), dp(4));
-        TextView syncBtn = label("⟳ Sync Firebase", 13, Color.rgb(25, 75, 52), true);
+        String configuredGpServer = GpServerClient.normalizeBaseUrl(prefs.getString(GpServerClient.PREF_URL, ""));
+        boolean usingGpServer = !configuredGpServer.isEmpty() && GpServerClient.isValidBaseUrl(configuredGpServer);
+        TextView syncBtn = label(usingGpServer ? "⟳ Refresh GP Server" : "⟳ Sync Firebase", 13, Color.rgb(25, 75, 52), true);
         syncBtn.setGravity(Gravity.CENTER);
         syncBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
         syncBtn.setBackground(shape(Color.WHITE, dp(10), Color.rgb(208, 221, 213)));
