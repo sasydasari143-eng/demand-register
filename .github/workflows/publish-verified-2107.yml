@@ -1,0 +1,37 @@
+name: Publish verified Demand Register 2.10.7
+on:
+  push:
+    branches: [publish/verified-2.10.7]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52675302169
+          name: demand-register-2.10.7-firebase-unsigned
+          path: ${{ runner.temp }}/build
+      - name: Verify signed APK and publish matching source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/release"
+          mkdir -p "$dir"
+          cp "$(find "$RUNNER_TEMP/build" -name '*.apk' -print -quit)" "$dir/release.apk"
+          (cd "$dir" && git apply --no-index -p2 "$GITHUB_WORKSPACE/.github/verified-2107.patch")
+          mv "$dir/release.apk" "$dir/DemandRegister-2.10.7-Release.apk"
+          echo "c2c77a39830a1dce93a7bc0a8cdae7c39f26ea247c79ecf20e1e6c8adc9aaa8c  $dir/DemandRegister-2.10.7-Release.apk" | sha256sum -c
+          java -jar "$RUNNER_TEMP/build/apksigner.jar" verify --verbose --print-certs "$dir/DemandRegister-2.10.7-Release.apk"
+          git archive --prefix=DemandRegister/ --format=zip -o "$dir/DemandRegister-2.10.7-Source.zip" a1e55793f37a4b6b0ffaad4cd10f55017f943c24
+          git merge-base --is-ancestor origin/main a1e55793f37a4b6b0ffaad4cd10f55017f943c24
+          git tag v2.10.7 a1e55793f37a4b6b0ffaad4cd10f55017f943c24
+          git push --atomic origin a1e55793f37a4b6b0ffaad4cd10f55017f943c24:refs/heads/main refs/tags/v2.10.7
+          gh release create v2.10.7 "$dir"/* --verify-tag --latest --title 'Demand Register 2.10.7' --notes-file docs/mockups/release-2.10.7.md
