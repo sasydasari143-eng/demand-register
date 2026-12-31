@@ -253,8 +253,24 @@ final class DemandPaymentLogic {
         return mapFieldValue(fields, HOUSE_HEADERS);
     }
 
+    /** Strips trailing ".0" / ".00" from Excel numeric IDs like "2210.0" -> "2210". */
+    static String cleanWholeNumber(String value) {
+        if (value == null) return "";
+        String trimmed = value.trim();
+        int dot = trimmed.indexOf('.');
+        if (dot <= 0) return trimmed;
+        for (int i = 0; i < dot; i++) {
+            char c = trimmed.charAt(i);
+            if (c < '0' || c > '9') return trimmed;
+        }
+        for (int i = dot + 1; i < trimmed.length(); i++) {
+            if (trimmed.charAt(i) != '0') return trimmed;
+        }
+        return trimmed.substring(0, dot);
+    }
+
     static String assessmentNumber(JSONObject record) {
-        return recordField(record, ASSESSMENT_HEADERS);
+        return cleanWholeNumber(recordField(record, ASSESSMENT_HEADERS));
     }
 
     static String ownerName(JSONObject record) {
@@ -394,7 +410,8 @@ final class DemandPaymentLogic {
         double arrears = Math.max(0, parseMoneyValue(arrearsStr));
         double current = Math.max(0, parseMoneyValue(totalStr));
         boolean paid = isPaidYes(row);
-        return new ExtractedRow(row, index, demandType, house, houseNorm, assessment, owner, serial, arrears, current, paid);
+        return new ExtractedRow(row, index, demandType, house, houseNorm,
+                cleanWholeNumber(assessment), owner, cleanWholeNumber(serial), arrears, current, paid);
     }
 
     static SnapshotStats summarizeSnapshot(JSONArray allRows) {

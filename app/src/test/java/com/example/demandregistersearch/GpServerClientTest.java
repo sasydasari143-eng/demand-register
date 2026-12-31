@@ -53,6 +53,8 @@ public class GpServerClientTest {
             assertEquals("Online", row.optString("_demandType"));
             assertEquals("1-1", row.optString("House Number"));
             assertEquals("Paid", row.optString("Paid"));
+            assertNotNull(row.optJSONArray("_headers"));
+            assertTrue(row.optJSONArray("_headers").length() >= 3);
 
             server.enqueue(new MockResponse()
                     .setResponseCode(200)

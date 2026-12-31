@@ -69,6 +69,18 @@ final class GpServerClient {
                 if (item == null) continue;
                 JSONObject row = new JSONObject();
                 JSONObject fields = item.optJSONObject("fields");
+                JSONArray rowHeaders = new JSONArray();
+                LinkedHashSet<String> rowHeaderSet = new LinkedHashSet<>();
+                JSONArray hdrs = item.optJSONArray("headers");
+                if (hdrs != null) {
+                    for (int h = 0; h < hdrs.length(); h++) {
+                        String name = hdrs.optString(h, "").trim();
+                        if (!name.isEmpty()) {
+                            headerSet.add(name);
+                            if (rowHeaderSet.add(name)) rowHeaders.put(name);
+                        }
+                    }
+                }
                 if (fields != null) {
                     Iterator<String> keys = fields.keys();
                     while (keys.hasNext()) {
@@ -76,15 +88,10 @@ final class GpServerClient {
                         String v = fields.optString(k, "");
                         row.put(k, v);
                         headerSet.add(k);
+                        if (rowHeaderSet.add(k)) rowHeaders.put(k);
                     }
                 }
-                JSONArray hdrs = item.optJSONArray("headers");
-                if (hdrs != null) {
-                    for (int h = 0; h < hdrs.length(); h++) {
-                        String name = hdrs.optString(h, "").trim();
-                        if (!name.isEmpty()) headerSet.add(name);
-                    }
-                }
+                if (rowHeaders.length() > 0) row.put("_headers", rowHeaders);
                 row.put("_firestoreId", item.optString("id", ""));
                 row.put("_sourceWorkbook", item.optString("workbook", "GP Server"));
                 row.put("_demandType", item.optString("demandType", "Online"));

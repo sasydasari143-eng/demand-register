@@ -3147,7 +3147,8 @@ public class MainActivity extends Activity {
                 paidReport ? "Paid Amount (Total)" : "Unpaid Amount (Total)");
         for (JSONObject record : records) {
             String asmt = assessmentNumber(record);
-            report.add(serialNumber(record), houseNumber(record), asmt.isEmpty() ? "—" : asmt,
+            report.add(DemandPaymentLogic.cleanWholeNumber(serialNumber(record)), houseNumber(record),
+                    asmt.isEmpty() ? "—" : asmt,
                     ownerName(record), DemandPaymentLogic.rowDemandType(record),
                     formatMoney(DemandPaymentLogic.arrearsAmount(record)),
                     formatMoney(DemandPaymentLogic.currentDemandAmount(record)),
@@ -5655,6 +5656,7 @@ public class MainActivity extends Activity {
                 FIREBASE_REPORT_WORKER.execute(() -> {
                     Book snapshot = null;
                     String message = "";
+                    boolean loadedFromGpServer = false;
                     try {
                         GpServerClient.ReportPayload payload = GpServerClient.fetchAllRecords(gpServerUrl, token, pKey);
                         snapshot = new Book("GP Server", "gpserver:" + pKey, payload.rows, payload.headers);
@@ -5662,6 +5664,7 @@ public class MainActivity extends Activity {
                         snapshot.collectionPath = path;
                         saveFirebaseReport(file, snapshot);
                         recordLocalCacheSaved(file.getBaseFile(), snapshot, true);
+                        loadedFromGpServer = true;
                     } catch (Exception failure) {
                         android.util.Log.e("DemandReport", "GP Server report fetch failed", failure);
                         message = "GP Server కనెక్ట్ కాలేదు: " + (failure.getMessage() == null ? "Error" : failure.getMessage());
@@ -5681,7 +5684,10 @@ public class MainActivity extends Activity {
                         DemandPaymentLogic.SnapshotStats stats = DemandPaymentLogic.summarizeSnapshot(snapshot.rows);
                         DemandPaymentLogic.ReportSlice initialSlice = DemandPaymentLogic.filterDemandReport(
                                 snapshot.rows, paidReport, filter);
-                        String info = "✓ GP Server (0 Firestore Reads): " + stats.totalRecords + " రికార్డులు"
+                        String sourcePrefix = loadedFromGpServer
+                                ? "✓ GP Server (0 Firestore Reads): "
+                                : "✓ ఫోన్ క్యాష్ (0 Firestore Reads): ";
+                        String info = sourcePrefix + stats.totalRecords + " రికార్డులు"
                                 + " (Online: " + stats.onlineRecords + " · Offline: " + stats.offlineRecords + ")";
                         String finalNotice = message.isEmpty() ? info : (message + "\n" + info);
                         final Book loadedSnapshot = snapshot;
@@ -6008,6 +6014,7 @@ public class MainActivity extends Activity {
         list.setPadding(dp(14),dp(4),dp(14),dp(10));
         list.setClipToPadding(false);
         list.setBackgroundColor(Color.TRANSPARENT);
+        final Runnable[] reloadActiveFilterHolder = new Runnable[1];
         BaseAdapter adapter = new BaseAdapter() {
             @Override public int getCount() { return visibleItems.size(); }
             @Override public Object getItem(int position) { return visibleItems.get(position); }
@@ -6023,6 +6030,8 @@ public class MainActivity extends Activity {
                     card.setPadding(dp(14),dp(12),dp(14),dp(12));
                     card.setBackground(shape(Color.WHITE,dp(12),Color.rgb(225,234,228)));
                 }
+                card.setClickable(true);
+                card.setFocusable(true);
                 DemandPaymentLogic.ReportItem item = visibleItems.get(position);
                 JSONObject record = item.record;
                 String serial = item.serialNo.isEmpty() ? String.valueOf(position + 1) : item.serialNo;
@@ -6050,7 +6059,29 @@ public class MainActivity extends Activity {
                     card.addView(label("అన్పెయిడ్ అమౌంట్ (Total Unpaid): " + formatMoney(item.totalAmount),
                             14, Color.rgb(160, 45, 45), true));
                 }
-                card.addView(label(reportExcelLocation(fullSnapshot, record), 12, Color.GRAY, false));
+                LinearLayout footerRow = new LinearLayout(MainActivity.this);
+                footerRow.setOrientation(LinearLayout.HORIZONTAL);
+                footerRow.setGravity(Gravity.CENTER_VERTICAL);
+                footerRow.setPadding(0, dp(3), 0, 0);
+                footerRow.addView(label(reportExcelLocation(fullSnapshot, record), 11, Color.GRAY, false),
+                        new LinearLayout.LayoutParams(0, -2, 1));
+                footerRow.addView(label("వివరాలు ›", 12, Color.rgb(24, 105, 76), true));
+                card.addView(footerRow);
+
+                card.setOnClickListener(v -> {
+                    Runnable returnToReport = () -> {
+                        showFullScreenPage(page, null);
+                        reportBack = () -> showMenu(MenuSection.REPORTS);
+                    };
+                    showRecordDetails(fullSnapshot, record, position + 1, null, returnToReport,
+                            (sharedCh, sourceOnlyCh) -> {
+                                String docId = record.optString("_firestoreId", "");
+                                DemandPaymentLogic.applyPaymentSyncToSnapshot(
+                                        fullSnapshot.rows, record, sharedCh, docId, sourceOnlyCh);
+                                returnToReport.run();
+                                if (reloadActiveFilterHolder[0] != null) reloadActiveFilterHolder[0].run();
+                            });
+                });
                 return card;
             }
         };
@@ -6087,6 +6118,37 @@ public class MainActivity extends Activity {
             list.setVisibility(isEmpty ? View.GONE : View.VISIBLE);
         };
 
+        Runnable reloadActiveFilter = () -> {
+            final String chosen = activeFilter[0];
+            int gen = ++filterGeneration[0];
+            for (int j = 0; j < filterValues.length; j++) {
+                boolean selected = filterValues[j].equals(chosen);
+                filterButtons[j].setBackground(shape(
+                        selected ? Color.rgb(24, 105, 76) : Color.WHITE,
+                        dp(10),
+                        selected ? Color.rgb(24, 105, 76) : Color.rgb(208, 221, 213)));
+                filterButtons[j].setTextColor(selected ? Color.WHITE : uiText(Color.rgb(35, 80, 56)));
+            }
+            summaryView.setText("అప్‌డేట్ అవుతోంది...");
+            FIREBASE_REPORT_WORKER.execute(() -> {
+                try {
+                    DemandPaymentLogic.ReportSlice nextSlice = DemandPaymentLogic.filterDemandReport(
+                            fullSnapshot.rows, paidReport, chosen);
+                    runOnUiThread(() -> {
+                        if (gen != filterGeneration[0] || currentScreenView != page || isDestroyed() || isFinishing()) return;
+                        renderSlice.accept(nextSlice);
+                    });
+                } catch (Throwable failure) {
+                    android.util.Log.e("DemandReport", "Filter failed", failure);
+                    runOnUiThread(() -> {
+                        if (currentScreenView != page || isDestroyed() || isFinishing()) return;
+                        Toast.makeText(this, "ఫిల్టర్ చేయడంలో సమస్య వచ్చింది", Toast.LENGTH_SHORT).show();
+                    });
+                }
+            });
+        };
+        reloadActiveFilterHolder[0] = reloadActiveFilter;
+
         renderSlice.accept(initialSlice);
 
         for (int i = 0; i < filterValues.length; i++) {
@@ -6094,32 +6156,7 @@ public class MainActivity extends Activity {
             filterButtons[i].setOnClickListener(v -> {
                 if (chosen.equals(activeFilter[0])) return;
                 activeFilter[0] = chosen;
-                int gen = ++filterGeneration[0];
-                for (int j = 0; j < filterValues.length; j++) {
-                    boolean selected = filterValues[j].equals(chosen);
-                    filterButtons[j].setBackground(shape(
-                            selected ? Color.rgb(24, 105, 76) : Color.WHITE,
-                            dp(10),
-                            selected ? Color.rgb(24, 105, 76) : Color.rgb(208, 221, 213)));
-                    filterButtons[j].setTextColor(selected ? Color.WHITE : uiText(Color.rgb(35, 80, 56)));
-                }
-                summaryView.setText("ఫిల్టర్ అవుతోంది...");
-                FIREBASE_REPORT_WORKER.execute(() -> {
-                    try {
-                        DemandPaymentLogic.ReportSlice nextSlice = DemandPaymentLogic.filterDemandReport(
-                                fullSnapshot.rows, paidReport, chosen);
-                        runOnUiThread(() -> {
-                            if (gen != filterGeneration[0] || currentScreenView != page || isDestroyed() || isFinishing()) return;
-                            renderSlice.accept(nextSlice);
-                        });
-                    } catch (Throwable failure) {
-                        android.util.Log.e("DemandReport", "Filter failed", failure);
-                        runOnUiThread(() -> {
-                            if (currentScreenView != page || isDestroyed() || isFinishing()) return;
-                            Toast.makeText(this, "ఫిల్టర్ చేయడంలో సమస్య వచ్చింది", Toast.LENGTH_SHORT).show();
-                        });
-                    }
-                });
+                reloadActiveFilter.run();
             });
         }
 
@@ -6249,17 +6286,25 @@ public class MainActivity extends Activity {
     }
 
     private List<String> headersForRecord(Book book,JSONObject record){
+        ArrayList<String> result=new ArrayList<>();
         JSONArray ordered=record.optJSONArray("_headers");
         if(ordered!=null){
-            ArrayList<String> result=new ArrayList<>();
             for(int i=0;i<ordered.length();i++){
                 String header=ordered.optString(i,"");
                 if(!header.isEmpty() && !result.contains(header)) result.add(header);
             }
-            for(String header:book.headers) if(record.has(header) && !result.contains(header)) result.add(header);
-            return result;
         }
-        return book.headers;
+        if(book!=null && book.headers!=null){
+            for(String header:book.headers) if(record.has(header) && !result.contains(header)) result.add(header);
+        }
+        if(result.isEmpty()){
+            java.util.Iterator<String> keys=record.keys();
+            while(keys.hasNext()){
+                String key=keys.next();
+                if(!key.startsWith("_") && !result.contains(key)) result.add(key);
+            }
+        }
+        return result;
     }
 
     private String displaySourceHeader(String header){
@@ -6278,6 +6323,10 @@ public class MainActivity extends Activity {
     }
 
     private void showNameEditDialog(Book book,JSONObject record,int recordNumber){
+        showNameEditDialog(book, record, recordNumber, null);
+    }
+
+    private void showNameEditDialog(Book book,JSONObject record,int recordNumber,Runnable onSavedOverride){
         LinearLayout content=new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(20),dp(12),dp(20),dp(8));
         EditText ownerInput=addEditNameField(content,"Owner Name",record.optString("Owner Name",""));
@@ -6300,7 +6349,9 @@ public class MainActivity extends Activity {
                 if (ownerUpdate != null) changes.put("Owner Name", ownerUpdate);
                 if (fatherUpdate != null) changes.put("Father/Husband name", fatherUpdate);
                 saveFirestoreChanges(book, record, changes, "పేర్లు Firestore‌లో సేవ్ అయ్యాయి", () -> {
-                    dialog.dismiss(); runSearch();
+                    dialog.dismiss();
+                    if (onSavedOverride != null) onSavedOverride.run();
+                    else runSearch();
                 });
                 return;
             }
@@ -6316,7 +6367,9 @@ public class MainActivity extends Activity {
                     Book refreshed=parseWorkbook(new File(getFilesDir(),book.file),book.name);
                     refreshed.sourceUri=book.sourceUri; books.set(bookIndex,refreshed); saveBookList();
                 }
-                dialog.dismiss(); Toast.makeText(this,saveMessage,Toast.LENGTH_LONG).show(); runSearch();
+                dialog.dismiss(); Toast.makeText(this,saveMessage,Toast.LENGTH_LONG).show();
+                if (onSavedOverride != null) onSavedOverride.run();
+                else runSearch();
             }catch(Exception e){ Toast.makeText(this,"పేర్లను Excel‌లో సేవ్ చేయలేకపోయాం: "+e.getMessage(),Toast.LENGTH_LONG).show(); }
         }));
         dialog.show();
@@ -6344,6 +6397,7 @@ public class MainActivity extends Activity {
         }
     }
     private void setPaidTileAppearance(View tile,boolean paid){
+        if(tile==null) return;
         if(paid){
             tile.setBackground(shape(Color.rgb(20,105,72),dp(14),Color.rgb(12,78,52)));
             setTileTextColor(tile,Color.WHITE);
@@ -6353,6 +6407,7 @@ public class MainActivity extends Activity {
         }
     }
     private void applyPaidTileColor(View tile,JSONObject record){
+        if(tile==null) return;
         if(isPaidNo(record)){
             tile.setBackground(shape(Color.rgb(255,232,232),dp(14),Color.rgb(210,55,55)));
             setTileTextColor(tile,Color.rgb(75,42,42));
@@ -6373,7 +6428,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Firestore రికార్డు ID దొరకలేదు", Toast.LENGTH_LONG).show(); return;
         }
         HashMap<String, Object> fields = new HashMap<>();
-        for (String header : book.headers) fields.put(header, record.optString(header, ""));
+        for (String header : headersForRecord(book, record)) fields.put(header, record.optString(header, ""));
         for (Map.Entry<String, String> change : changes.entrySet()) {
             fields.put(change.getKey(), change.getValue());
             if (!book.headers.contains(change.getKey())) book.headers.add(change.getKey());
@@ -6432,6 +6487,14 @@ public class MainActivity extends Activity {
                                                  Map<String,String> sharedChanges,
                                                  Map<String,String> sourceOnlyChanges,
                                                  TextView submitButton){
+        synchronizePaymentAcrossSources(sourceBook, sourceRecord, sharedChanges, sourceOnlyChanges, submitButton, null);
+    }
+
+    private void synchronizePaymentAcrossSources(Book sourceBook,JSONObject sourceRecord,
+                                                 Map<String,String> sharedChanges,
+                                                 Map<String,String> sourceOnlyChanges,
+                                                 TextView submitButton,
+                                                 Runnable onComplete){
         String house=houseNumber(sourceRecord);
         if(house.isEmpty()){
             submitButton.setEnabled(true);
@@ -6442,11 +6505,11 @@ public class MainActivity extends Activity {
             if(!sourceBook.firestore){
                 StringBuilder localIssues=new StringBuilder();
                 int excelUpdated=updateMatchingExcelBooks(sourceBook,sourceRecord,sharedChanges,sourceOnlyChanges,localIssues);
-                returnToMainScreen();
                 String message="Paid వివరాలు Excel‌లో sync అయ్యాయి · Excel rows: "+excelUpdated;
                 if(localIssues.length()>0) message+=" · Excel issue: "+localIssues;
                 Toast.makeText(this,message,Toast.LENGTH_LONG).show();
-                runSearch();
+                if(onComplete!=null) onComplete.run();
+                else { returnToMainScreen(); runSearch(); }
                 return;
             }
             submitButton.setEnabled(true);
@@ -6500,7 +6563,7 @@ public class MainActivity extends Activity {
             }
             if(extraDocIds.isEmpty()){
                 finishSynchronizePayment(collectionPath,sourceBook,sourceRecord,sourceDocumentId,
-                        new ArrayList<>(matchesById.values()),sharedChanges,sourceOnlyChanges,submitButton);
+                        new ArrayList<>(matchesById.values()),sharedChanges,sourceOnlyChanges,submitButton,onComplete);
                 return;
             }
             ArrayList<Task<DocumentSnapshot>> extraLookups=new ArrayList<>();
@@ -6521,7 +6584,7 @@ public class MainActivity extends Activity {
                     }
                 }
                 finishSynchronizePayment(collectionPath,sourceBook,sourceRecord,sourceDocumentId,
-                        new ArrayList<>(matchesById.values()),sharedChanges,sourceOnlyChanges,submitButton);
+                        new ArrayList<>(matchesById.values()),sharedChanges,sourceOnlyChanges,submitButton,onComplete);
             }).addOnFailureListener(error->{
                 submitButton.setEnabled(true);
                 Toast.makeText(this,"ఇతర Firestore records‌ను చదవలేకపోయాం; ఏ source‌నూ మార్చలేదు: "+error.getLocalizedMessage(),Toast.LENGTH_LONG).show();
@@ -6535,7 +6598,7 @@ public class MainActivity extends Activity {
     private void finishSynchronizePayment(String collectionPath, Book sourceBook, JSONObject sourceRecord,
                                           String sourceDocumentId, ArrayList<DocumentSnapshot> matches,
                                           Map<String,String> sharedChanges, Map<String,String> sourceOnlyChanges,
-                                          TextView submitButton){
+                                          TextView submitButton, Runnable onComplete){
         boolean currentCloudRecordFound=false;
         for(DocumentSnapshot doc:matches){
             if(doc.getId().equals(sourceDocumentId)){ currentCloudRecordFound=true; break; }
@@ -6557,11 +6620,11 @@ public class MainActivity extends Activity {
             LinkedHashMap<String, String> combinedChanges = new LinkedHashMap<>(sharedChanges);
             combinedChanges.putAll(sourceOnlyChanges);
             syncPaymentToGpServerAsync(sourceDocumentId, houseNumber(sourceRecord), combinedChanges, sharedChanges);
-            returnToMainScreen();
             String message="Paid వివరాలు sync అయ్యాయి · Firestore records: "+updated+" · Excel rows: "+excelUpdated;
             if(localIssues.length()>0) message+=" · Excel issue: "+localIssues;
             Toast.makeText(this,message,Toast.LENGTH_LONG).show();
-            runSearch();
+            if(onComplete!=null) onComplete.run();
+            else { returnToMainScreen(); runSearch(); }
         });
     }
 
@@ -6685,6 +6748,13 @@ public class MainActivity extends Activity {
     }
 
     private void showRecordDetails(Book book, JSONObject record, int recordNumber, View resultCard) {
+        showRecordDetails(book, record, recordNumber, resultCard, null, null);
+    }
+
+    private void showRecordDetails(Book book, JSONObject record, int recordNumber, View resultCard,
+                                   Runnable onCloseOverride,
+                                   java.util.function.BiConsumer<Map<String, String>, Map<String, String>> onSavedOverride) {
+        Runnable dismissPage = onCloseOverride != null ? onCloseOverride : this::returnToMainScreen;
         LinearLayout page=new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(uiFill(Color.rgb(248,249,250)));
@@ -6810,8 +6880,12 @@ public class MainActivity extends Activity {
 
         ScrollView dialogContentScroll=new ScrollView(this); dialogContentScroll.setFillViewport(false);
         dialogContentScroll.addView(content);
-        pageBack.setOnClickListener(v -> returnToMainScreen());
-        popupEditIcon.setOnClickListener(v->{returnToMainScreen(); showNameEditDialog(book,record,recordNumber);});
+        pageBack.setOnClickListener(v -> dismissPage.run());
+        popupEditIcon.setOnClickListener(v->{
+            dismissPage.run();
+            Runnable afterNameEdit = onSavedOverride == null ? null : () -> onSavedOverride.accept(Collections.emptyMap(), Collections.emptyMap());
+            showNameEditDialog(book, record, recordNumber, afterNameEdit);
+        });
         LinearLayout actionRow=new LinearLayout(this);
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
         actionRow.setPadding(dp(16),dp(6),dp(16),dp(12));
@@ -6825,7 +6899,7 @@ public class MainActivity extends Activity {
         closeParams.rightMargin=dp(8); actionRow.addView(closeButton,closeParams);
         LinearLayout.LayoutParams submitParams=new LinearLayout.LayoutParams(0,dp(50),1);
         submitParams.leftMargin=dp(8); actionRow.addView(submitButton,submitParams);
-        closeButton.setOnClickListener(v -> returnToMainScreen());
+        closeButton.setOnClickListener(v -> dismissPage.run());
         page.addView(dialogContentScroll,new LinearLayout.LayoutParams(-1,0,1));
         page.addView(actionRow,new LinearLayout.LayoutParams(-1,-2));
         submitButton.setOnClickListener(v -> {
@@ -6872,7 +6946,8 @@ public class MainActivity extends Activity {
             else if (clearMobile && !record.optString("Mobile Number", "").trim().isEmpty()) sharedChanges.put("Mobile Number", "");
             if(paidValue!=null){
                 submitButton.setEnabled(false);
-                synchronizePaymentAcrossSources(book,record,sharedChanges,sourceOnlyChanges,submitButton);
+                Runnable afterSync = onSavedOverride == null ? null : () -> onSavedOverride.accept(sharedChanges, sourceOnlyChanges);
+                synchronizePaymentAcrossSources(book,record,sharedChanges,sourceOnlyChanges,submitButton,afterSync);
                 return;
             }
             LinkedHashMap<String, String> changes = new LinkedHashMap<>(sharedChanges);
@@ -6882,7 +6957,12 @@ public class MainActivity extends Activity {
                     Toast.makeText(this, "మార్పులు లేవు", Toast.LENGTH_SHORT).show(); return;
                 }
                 saveFirestoreChanges(book, record, changes, "వివరాలు Firestore‌లో సేవ్ అయ్యాయి", () -> {
-                    returnToMainScreen(); runSearch();
+                    if (onSavedOverride != null) {
+                        patchLocalDemandReportCache(firestoreRecordsPath(), record, record.optString("_firestoreId", ""), sharedChanges, sourceOnlyChanges);
+                        onSavedOverride.accept(sharedChanges, sourceOnlyChanges);
+                    } else {
+                        returnToMainScreen(); runSearch();
+                    }
                 });
                 return;
             }
@@ -6900,14 +6980,15 @@ public class MainActivity extends Activity {
                     books.set(bookIndex,refreshed);
                     saveBookList();
                 }
-                returnToMainScreen();
                 Toast.makeText(this,saveMessage,Toast.LENGTH_LONG).show();
-                runSearch();
+                if (onSavedOverride != null) onSavedOverride.accept(sharedChanges, sourceOnlyChanges);
+                else { returnToMainScreen(); runSearch(); }
             } catch(Exception e){
                 Toast.makeText(this,"Excel‌లో సేవ్ చేయలేకపోయాం: "+e.getMessage(),Toast.LENGTH_LONG).show();
             }
         });
         showFullScreenPage(page,()->applyPaidTileColor(resultCard,record));
+        if (onCloseOverride != null) reportBack = onCloseOverride;
     }
 
     private double parseMoneyValue(String value){
