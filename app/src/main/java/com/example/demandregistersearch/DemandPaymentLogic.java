@@ -17,8 +17,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Pure business logic for House Number-based Paid synchronization and
- * fast, local-first Paid/Unpaid report filtering (All / Online / Offline).
+ * Pure business logic for payment synchronization and local-first Paid/Unpaid reports:
+ * - Online Demand: Assessment Number (ASMTNo) is the standard.
+ * - Offline Demand: House Number is the standard.
  */
 final class DemandPaymentLogic {
     static final String FILTER_ALL = "All";
@@ -76,6 +77,25 @@ final class DemandPaymentLogic {
                 HEADER_SLOT.put(key, slot);
                 HEADER_PRIORITY.put(key, i);
             }
+        }
+    }
+
+    static final class OnlineAssessmentChoice {
+        final String assessmentKey;
+        final String assessmentNo;
+        final String houseNo;
+        final String ownerName;
+        final double totalAmount;
+        final boolean alreadyPaid;
+
+        OnlineAssessmentChoice(String assessmentKey, String assessmentNo, String houseNo,
+                String ownerName, double totalAmount, boolean alreadyPaid) {
+            this.assessmentKey = assessmentKey;
+            this.assessmentNo = assessmentNo;
+            this.houseNo = houseNo;
+            this.ownerName = ownerName;
+            this.totalAmount = totalAmount;
+            this.alreadyPaid = alreadyPaid;
         }
     }
 
@@ -144,6 +164,7 @@ final class DemandPaymentLogic {
         final String houseRaw;
         final String houseNorm;
         final String assessment;
+        final String assessmentNorm;
         final String owner;
         final String serial;
         final double arrears;
@@ -158,6 +179,7 @@ final class DemandPaymentLogic {
             this.houseRaw = houseRaw;
             this.houseNorm = houseNorm;
             this.assessment = assessment;
+            this.assessmentNorm = normalizeAssessmentNumber(assessment);
             this.owner = owner;
             this.serial = serial;
             this.arrears = arrears;
@@ -202,9 +224,28 @@ final class DemandPaymentLogic {
         return ANY_WHITESPACE.matcher(normalized).replaceAll("");
     }
 
+    /** Strips trailing ".0" / ".00" from Excel numeric IDs like "2210.0" -> "2210". */
+    static String cleanWholeNumber(String value) {
+        if (value == null) return "";
+        String trimmed = value.trim();
+        int dot = trimmed.indexOf('.');
+        if (dot <= 0) return trimmed;
+        for (int i = 0; i < dot; i++) {
+            char c = trimmed.charAt(i);
+            if (c < '0' || c > '9') return trimmed;
+        }
+        for (int i = dot + 1; i < trimmed.length(); i++) {
+            if (trimmed.charAt(i) != '0') return trimmed;
+        }
+        return trimmed.substring(0, dot);
+    }
+
+    static String normalizeAssessmentNumber(String value) {
+        return normalizeIdentityPart(cleanWholeNumber(value));
+    }
+
     static String recordField(JSONObject record, String... wantedHeaders) {
         if (record == null || wantedHeaders == null) return "";
-        // Fast exact key check first before scanning all keys
         for (String wanted : wantedHeaders) {
             String direct = record.optString(wanted, "").trim();
             if (!direct.isEmpty()) return direct;
@@ -253,22 +294,6 @@ final class DemandPaymentLogic {
         return mapFieldValue(fields, HOUSE_HEADERS);
     }
 
-    /** Strips trailing ".0" / ".00" from Excel numeric IDs like "2210.0" -> "2210". */
-    static String cleanWholeNumber(String value) {
-        if (value == null) return "";
-        String trimmed = value.trim();
-        int dot = trimmed.indexOf('.');
-        if (dot <= 0) return trimmed;
-        for (int i = 0; i < dot; i++) {
-            char c = trimmed.charAt(i);
-            if (c < '0' || c > '9') return trimmed;
-        }
-        for (int i = dot + 1; i < trimmed.length(); i++) {
-            if (trimmed.charAt(i) != '0') return trimmed;
-        }
-        return trimmed.substring(0, dot);
-    }
-
     static String assessmentNumber(JSONObject record) {
         return cleanWholeNumber(recordField(record, ASSESSMENT_HEADERS));
     }
@@ -281,14 +306,102 @@ final class DemandPaymentLogic {
         return mapFieldValue(fields, OWNER_HEADERS);
     }
 
-    /**
-     * House Number is the sole standard for Paid synchronization across
-     * Online, Offline, and multi-owner records.
-     */
+    static boolean isOnlineDemand(String demandType) {
+        return FILTER_ONLINE.equalsIgnoreCase(demandType);
+    }
+
+    static boolean isOfflineDemand(String demandType) {
+        return FILTER_OFFLINE.equalsIgnoreCase(demandType);
+    }
+
     static boolean sameHouseNumber(JSONObject left, JSONObject right) {
         String leftHouse = normalizeHouseNumber(houseNumber(left));
         String rightHouse = normalizeHouseNumber(houseNumber(right));
         return !leftHouse.isEmpty() && leftHouse.equals(rightHouse);
+    }
+
+    /**
+     * Collects distinct Online Assessment choices among candidate records for the same House Number.
+     * Used when marking an Offline record Paid/Unpaid and 2+ Online assessments exist for that house,
+     * so the user can choose which Online assessment(s) should be updated.
+     */
+    static ArrayList<OnlineAssessmentChoice> findOnlineAssessmentChoices(
+            JSONObject sourceRecord, String sourceDemandType, List<JSONObject> sameHouseCandidates) {
+        ArrayList<OnlineAssessmentChoice> empty = new ArrayList<>();
+        if (sourceRecord == null || sameHouseCandidates == null || sameHouseCandidates.isEmpty()) return empty;
+        if (!isOfflineDemand(sourceDemandType)) return empty;
+        String sourceAsmt = normalizeAssessmentNumber(assessmentNumber(sourceRecord));
+
+        LinkedHashMap<String, OnlineAssessmentChoice> byAsmt = new LinkedHashMap<>();
+        for (JSONObject candidate : sameHouseCandidates) {
+            if (candidate == null || !sameHouseNumber(sourceRecord, candidate)) continue;
+            if (!isOnlineDemand(rowDemandType(candidate))) continue;
+            String rawAsmt = assessmentNumber(candidate);
+            String asmtKey = normalizeAssessmentNumber(rawAsmt);
+            if (asmtKey.isEmpty()) continue;
+            if (!byAsmt.containsKey(asmtKey)) {
+                byAsmt.put(asmtKey, new OnlineAssessmentChoice(
+                        asmtKey,
+                        rawAsmt,
+                        houseNumber(candidate),
+                        ownerName(candidate),
+                        demandTotal(candidate),
+                        isPaidYes(candidate)
+                ));
+            }
+        }
+        // If Offline record explicitly carries an Assessment No that matches one of the Online assessments,
+        // there is no ambiguity; otherwise return all distinct Online assessments so the user can choose.
+        if (!sourceAsmt.isEmpty() && byAsmt.containsKey(sourceAsmt)) return empty;
+        return new ArrayList<>(byAsmt.values());
+    }
+
+    /**
+     * Payment sync matching rule:
+     * - Online Demand -> Assessment Number (ASMTNo) is the standard.
+     *   * Online source + Online candidate: must share the same Assessment No (falls back to House No only if either lacks ASMTNo).
+     *   * Online source + Offline candidate: matches by House No unless the Offline candidate explicitly has a different Assessment No.
+     * - Offline Demand -> House Number is the standard.
+     *   * Offline source + Offline candidate: matches by House No.
+     *   * Offline source + Online candidate:
+     *     - If selectedOnlineAssessmentKeys != null (user chose in popup): matches ONLY selected Online Assessment keys!
+     *     - Else if Offline source has an Assessment No: matches ONLY that Online Assessment No.
+     *     - Else (single Online assessment on this house): matches by House No.
+     */
+    static boolean shouldSyncPayment(JSONObject sourceRecord, String sourceDemandType,
+            JSONObject candidateRecord, String candidateDemandType,
+            Set<String> selectedOnlineAssessmentKeys) {
+        if (!sameHouseNumber(sourceRecord, candidateRecord)) return false;
+        boolean srcOnline = isOnlineDemand(sourceDemandType);
+        boolean candOnline = isOnlineDemand(candidateDemandType);
+        String srcAsmt = normalizeAssessmentNumber(assessmentNumber(sourceRecord));
+        String candAsmt = normalizeAssessmentNumber(assessmentNumber(candidateRecord));
+
+        if (srcOnline && candOnline) {
+            if (!srcAsmt.isEmpty() && !candAsmt.isEmpty()) {
+                return srcAsmt.equals(candAsmt);
+            }
+            return srcAsmt.isEmpty() && candAsmt.isEmpty();
+        }
+        if (srcOnline) {
+            // Online -> Offline: Offline standard is House Number, unless Offline explicitly carries a different ASMTNo
+            if (!srcAsmt.isEmpty() && !candAsmt.isEmpty()) {
+                return srcAsmt.equals(candAsmt);
+            }
+            return true;
+        }
+        if (!candOnline) {
+            // Offline -> Offline: House Number is the standard
+            return true;
+        }
+        // Offline -> Online:
+        if (selectedOnlineAssessmentKeys != null) {
+            return !candAsmt.isEmpty() && selectedOnlineAssessmentKeys.contains(candAsmt);
+        }
+        if (!srcAsmt.isEmpty() && !candAsmt.isEmpty()) {
+            return srcAsmt.equals(candAsmt);
+        }
+        return true;
     }
 
     static boolean isPaidYes(JSONObject record) {
@@ -431,24 +544,30 @@ final class DemandPaymentLogic {
         return new SnapshotStats(total, online, offline, paid, unpaid);
     }
 
-    /**
-     * Patches the locally cached phone report snapshot immediately after a Paid/Unpaid sync
-     * so Paid/Unpaid reports reflect the change without re-downloading from Firestore.
-     */
     static int applyPaymentSyncToSnapshot(JSONArray rows, JSONObject sourceRecord,
             Map<String, String> sharedChanges, String sourceDocumentId,
             Map<String, String> sourceOnlyChanges) {
+        return applyPaymentSyncToSnapshot(rows, sourceRecord, rowDemandType(sourceRecord),
+                sharedChanges, sourceDocumentId, sourceOnlyChanges, null);
+    }
+
+    /**
+     * Patches the locally cached phone report snapshot immediately after a Paid/Unpaid sync,
+     * respecting Online = Assessment Number and Offline = House Number rules.
+     */
+    static int applyPaymentSyncToSnapshot(JSONArray rows, JSONObject sourceRecord, String sourceDemandType,
+            Map<String, String> sharedChanges, String sourceDocumentId,
+            Map<String, String> sourceOnlyChanges, Set<String> selectedOnlineAssessmentKeys) {
         if (rows == null || sourceRecord == null) return 0;
-        String targetHouse = normalizeHouseNumber(houseNumber(sourceRecord));
         int updated = 0;
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
             if (row == null) continue;
             boolean sameDoc = sourceDocumentId != null && !sourceDocumentId.isEmpty()
                     && sourceDocumentId.equals(row.optString("_firestoreId", ""));
-            boolean sameHouse = !targetHouse.isEmpty()
-                    && targetHouse.equals(normalizeHouseNumber(houseNumber(row)));
-            if (!sameDoc && !sameHouse) continue;
+            boolean shouldSync = sameDoc || shouldSyncPayment(
+                    sourceRecord, sourceDemandType, row, rowDemandType(row), selectedOnlineAssessmentKeys);
+            if (!shouldSync) continue;
             boolean changed = false;
             if (sharedChanges != null) {
                 for (Map.Entry<String, String> entry : sharedChanges.entrySet()) {
@@ -473,76 +592,144 @@ final class DemandPaymentLogic {
 
     /**
      * Filters a locally cached full snapshot (containing Online + Offline records) in memory
-     * without making any server requests. Runs in a single pass per row for speed on large GPs.
+     * without making any server requests.
+     * - Online records are keyed by Assessment Number (ASMTNo).
+     * - Offline records are keyed by House Number.
      */
     static ReportSlice filterDemandReport(JSONArray allRows, boolean paidReport, String rawFilter) {
         String filter = normalizeFilter(rawFilter);
         int count = allRows == null ? 0 : allRows.length();
         ArrayList<ExtractedRow> scopedRows = new ArrayList<>(count);
-        Set<String> paidHousesAcrossAll = new HashSet<>();
 
         for (int i = 0; i < count; i++) {
             JSONObject row = allRows.optJSONObject(i);
             if (row == null) continue;
             ExtractedRow extracted = extractRow(row, i);
-            if (!extracted.houseNorm.isEmpty() && extracted.paid) {
-                paidHousesAcrossAll.add(extracted.houseNorm);
-            }
             if (FILTER_ALL.equals(filter) || filter.equalsIgnoreCase(extracted.demandType)) {
                 scopedRows.add(extracted);
             }
         }
 
         if (FILTER_ALL.equals(filter)) {
-            return buildAllFilterSlice(scopedRows, paidHousesAcrossAll, paidReport);
+            return buildAllFilterSlice(scopedRows, paidReport);
         }
         return buildSingleDemandSlice(scopedRows, filter, paidReport);
     }
 
-    private static ReportSlice buildAllFilterSlice(List<ExtractedRow> scopedRows,
-            Set<String> paidHousesAcrossAll, boolean paidReport) {
-        ArrayList<ExtractedRow> ordered = new ArrayList<>(scopedRows.size());
+    private static ReportSlice buildAllFilterSlice(List<ExtractedRow> scopedRows, boolean paidReport) {
+        ArrayList<ExtractedRow> onlineRows = new ArrayList<>();
+        ArrayList<ExtractedRow> offlineRows = new ArrayList<>();
         for (ExtractedRow row : scopedRows) {
-            if (FILTER_ONLINE.equalsIgnoreCase(row.demandType)) ordered.add(row);
-        }
-        for (ExtractedRow row : scopedRows) {
-            if (!FILTER_ONLINE.equalsIgnoreCase(row.demandType)) ordered.add(row);
+            if (isOnlineDemand(row.demandType)) onlineRows.add(row);
+            else offlineRows.add(row);
         }
 
-        LinkedHashMap<String, ExtractedRow> primaryByHouse = new LinkedHashMap<>();
-        LinkedHashMap<String, LinkedHashSet<String>> badgesByHouse = new LinkedHashMap<>();
-        LinkedHashMap<String, String> assessmentByHouse = new LinkedHashMap<>();
+        // Track which houses have Paid Online records in this snapshot
+        // and which Online keys exist in the current paidReport slice.
+        LinkedHashMap<String, ExtractedRow> primaryByKey = new LinkedHashMap<>();
+        LinkedHashMap<String, LinkedHashSet<String>> badgesByKey = new LinkedHashMap<>();
+        LinkedHashMap<String, String> assessmentByKey = new LinkedHashMap<>();
+        HashMap<String, ArrayList<String>> onlineKeysByHouseInSlice = new HashMap<>();
+        Set<String> onlinePaidHouses = new HashSet<>();
         ArrayList<ExtractedRow> filteredExtracted = new ArrayList<>();
         ArrayList<JSONObject> filteredRaw = new ArrayList<>();
 
-        for (ExtractedRow row : ordered) {
-            boolean rowPaid = row.paid || (!row.houseNorm.isEmpty() && paidHousesAcrossAll.contains(row.houseNorm));
-            if (rowPaid != paidReport) continue;
+        // 1) Process Online records first — Assessment Number is the standard!
+        for (ExtractedRow row : onlineRows) {
+            if (row.paid && !row.houseNorm.isEmpty()) onlinePaidHouses.add(row.houseNorm);
+            if (row.paid != paidReport) continue;
             filteredExtracted.add(row);
             filteredRaw.add(row.record);
 
-            String key = row.houseNorm.isEmpty() ? ("row:" + sourceIdentity(row.record, row.index)) : ("house:" + row.houseNorm);
-            ExtractedRow existing = primaryByHouse.get(key);
-            if (existing == null) {
-                primaryByHouse.put(key, row);
+            String key = !row.assessmentNorm.isEmpty()
+                    ? ("online:asmt:" + row.assessmentNorm)
+                    : (!row.houseNorm.isEmpty()
+                            ? ("house:" + row.houseNorm)
+                            : ("row:" + sourceIdentity(row.record, row.index)));
+            if (!primaryByKey.containsKey(key)) {
+                primaryByKey.put(key, row);
                 LinkedHashSet<String> types = new LinkedHashSet<>();
-                types.add(row.demandType);
-                badgesByHouse.put(key, types);
-                assessmentByHouse.put(key, row.assessment);
+                types.add(FILTER_ONLINE);
+                badgesByKey.put(key, types);
+                assessmentByKey.put(key, row.assessment);
+                if (!row.houseNorm.isEmpty()) {
+                    onlineKeysByHouseInSlice.computeIfAbsent(row.houseNorm, k -> new ArrayList<>()).add(key);
+                }
             } else {
-                badgesByHouse.get(key).add(row.demandType);
-                if (assessmentByHouse.get(key).isEmpty() && !row.assessment.isEmpty()) {
-                    assessmentByHouse.put(key, row.assessment);
+                badgesByKey.get(key).add(FILTER_ONLINE);
+            }
+        }
+
+        // 2) Process Offline records — House Number is the standard!
+        //    If the same house is already represented in this slice by an Online record, link as "Online · Offline"
+        //    without double-counting. If this is the Paid slice and an Online row lacks ASMTNo, fill it from
+        //    a same-house Offline row even if legacy Offline hasn't been synced yet.
+        for (ExtractedRow row : offlineRows) {
+            ArrayList<String> matchingOnlineKeys = row.houseNorm.isEmpty()
+                    ? null : onlineKeysByHouseInSlice.get(row.houseNorm);
+            if (row.paid != paidReport) {
+                if (paidReport && matchingOnlineKeys != null && !matchingOnlineKeys.isEmpty()) {
+                    for (String k : matchingOnlineKeys) {
+                        if (assessmentByKey.get(k).isEmpty() && !row.assessment.isEmpty()) {
+                            assessmentByKey.put(k, row.assessment);
+                            badgesByKey.get(k).add(FILTER_OFFLINE);
+                        }
+                    }
+                }
+                continue;
+            }
+            filteredExtracted.add(row);
+            filteredRaw.add(row.record);
+
+            if (matchingOnlineKeys != null && !matchingOnlineKeys.isEmpty()) {
+                // Attach Offline badge to matching Online assessment(s) without double counting
+                boolean matchedSpecific = false;
+                if (!row.assessmentNorm.isEmpty()) {
+                    String exactKey = "online:asmt:" + row.assessmentNorm;
+                    if (badgesByKey.containsKey(exactKey)) {
+                        badgesByKey.get(exactKey).add(FILTER_OFFLINE);
+                        matchedSpecific = true;
+                    }
+                }
+                if (!matchedSpecific) {
+                    for (String k : matchingOnlineKeys) {
+                        badgesByKey.get(k).add(FILTER_OFFLINE);
+                        if (assessmentByKey.get(k).isEmpty() && !row.assessment.isEmpty()) {
+                            assessmentByKey.put(k, row.assessment);
+                        }
+                    }
+                }
+                continue;
+            }
+            // In Unpaid All, if Online already marked this house Paid and this Offline row is a legacy unsynced
+            // unpaid duplicate (with no unpaid Online record in this slice), avoid showing a stale ghost row.
+            if (!paidReport && !row.houseNorm.isEmpty() && onlinePaidHouses.contains(row.houseNorm)) {
+                continue;
+            }
+
+            String key = row.houseNorm.isEmpty()
+                    ? ("row:" + sourceIdentity(row.record, row.index))
+                    : ("offline:house:" + row.houseNorm);
+            if (!primaryByKey.containsKey(key)) {
+                primaryByKey.put(key, row);
+                LinkedHashSet<String> types = new LinkedHashSet<>();
+                types.add(FILTER_OFFLINE);
+                badgesByKey.put(key, types);
+                assessmentByKey.put(key, row.assessment);
+            } else {
+                badgesByKey.get(key).add(FILTER_OFFLINE);
+                if (assessmentByKey.get(key).isEmpty() && !row.assessment.isEmpty()) {
+                    assessmentByKey.put(key, row.assessment);
                 }
             }
         }
 
-        ArrayList<ReportItem> items = new ArrayList<>(primaryByHouse.size());
+        ArrayList<ReportItem> items = new ArrayList<>(primaryByKey.size());
         double grandTotal = 0;
-        for (Map.Entry<String, ExtractedRow> entry : primaryByHouse.entrySet()) {
+        for (Map.Entry<String, ExtractedRow> entry : primaryByKey.entrySet()) {
             ExtractedRow row = entry.getValue();
-            String badge = joinBadges(badgesByHouse.get(entry.getKey()));
-            String asmt = assessmentByHouse.get(entry.getKey());
+            String badge = joinBadges(badgesByKey.get(entry.getKey()));
+            String asmt = assessmentByKey.get(entry.getKey());
             ReportItem item = new ReportItem(row.record, badge, row.serial, row.houseRaw,
                     row.owner, asmt, row.arrears, row.currentDemand);
             items.add(item);
@@ -557,12 +744,13 @@ final class DemandPaymentLogic {
         LinkedHashMap<String, ExtractedRow> unique = new LinkedHashMap<>();
         ArrayList<ExtractedRow> filteredExtracted = new ArrayList<>();
         ArrayList<JSONObject> filteredRaw = new ArrayList<>();
+        boolean onlineSide = FILTER_ONLINE.equalsIgnoreCase(filter);
 
         for (ExtractedRow row : scopedRows) {
             if (row.paid != paidReport) continue;
             filteredExtracted.add(row);
             filteredRaw.add(row.record);
-            String identity = recordIdentity(row);
+            String identity = onlineSide ? onlineRecordIdentity(row) : recordIdentity(row);
             if (!unique.containsKey(identity)) {
                 unique.put(identity, row);
             }
@@ -580,6 +768,13 @@ final class DemandPaymentLogic {
         return new ReportSlice(filter, items, grandTotal, duplicates, filteredRaw);
     }
 
+    private static String onlineRecordIdentity(ExtractedRow row) {
+        if (!row.assessmentNorm.isEmpty()) {
+            return "asmt|" + row.assessmentNorm;
+        }
+        return recordIdentity(row);
+    }
+
     private static String joinBadges(LinkedHashSet<String> types) {
         if (types == null || types.isEmpty()) return FILTER_ONLINE;
         StringBuilder sb = new StringBuilder();
@@ -594,8 +789,8 @@ final class DemandPaymentLogic {
         if (!row.houseNorm.isEmpty() && !row.owner.isEmpty()) {
             return "person|" + row.houseNorm + "|" + normalizeIdentityPart(row.owner);
         }
-        if (!row.assessment.isEmpty()) {
-            return "assessment|" + normalizeIdentityPart(row.assessment) + "|" + row.houseNorm;
+        if (!row.assessmentNorm.isEmpty()) {
+            return "assessment|" + row.assessmentNorm + "|" + row.houseNorm;
         }
         return sourceIdentity(row.record, row.index);
     }

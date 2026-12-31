@@ -4,6 +4,7 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 import java.net.InetAddress;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 
 import okhttp3.mockwebserver.MockResponse;
@@ -64,7 +65,8 @@ public class GpServerClientTest {
             changes.put("Arrears", "200");
             LinkedHashMap<String, String> shared = new LinkedHashMap<>();
             shared.put("Paid", "Paid");
-            int updated = GpServerClient.syncHouseUpdate(baseUrl, "tok-123", "gp-key-1", "doc1", "1-1", changes, shared);
+            int updated = GpServerClient.syncHouseUpdate(baseUrl, "tok-123", "gp-key-1", "doc1", "1-1",
+                    "Online", "1001", Arrays.asList("doc1", "doc2"), changes, shared);
             assertEquals(3, updated);
 
             RecordedRequest syncReq = server.takeRequest();
@@ -75,6 +77,10 @@ public class GpServerClientTest {
             assertEquals("gp-key-1", sent.getString("panchayatKey"));
             assertEquals("doc1", sent.getString("recordId"));
             assertEquals("1-1", sent.getString("houseNumber"));
+            assertEquals("Online", sent.getString("demandType"));
+            assertEquals("1001", sent.getString("assessmentNumber"));
+            assertEquals(2, sent.getJSONArray("targetRecordIds").length());
+            assertEquals("doc2", sent.getJSONArray("targetRecordIds").getString(1));
             assertEquals("200", sent.getJSONObject("changes").getString("Arrears"));
             assertFalse(sent.getJSONObject("sharedChanges").has("Arrears"));
             assertEquals("Paid", sent.getJSONObject("sharedChanges").getString("Paid"));

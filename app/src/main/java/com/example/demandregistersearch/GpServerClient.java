@@ -110,11 +110,29 @@ final class GpServerClient {
                                String houseNumber,
                                Map<String, String> changes,
                                Map<String, String> sharedChanges) throws Exception {
+        return syncHouseUpdate(baseUrl, idToken, panchayatKey, recordId, houseNumber, "", "", null, changes, sharedChanges);
+    }
+
+    static int syncHouseUpdate(String baseUrl,
+                               String idToken,
+                               String panchayatKey,
+                               String recordId,
+                               String houseNumber,
+                               String demandType,
+                               String assessmentNumber,
+                               java.util.List<String> targetRecordIds,
+                               Map<String, String> changes,
+                               Map<String, String> sharedChanges) throws Exception {
         String clean = normalizeBaseUrl(baseUrl);
         JSONObject payload = new JSONObject();
         payload.put("panchayatKey", panchayatKey);
         payload.put("recordId", recordId == null ? "" : recordId);
         payload.put("houseNumber", houseNumber == null ? "" : houseNumber);
+        if (demandType != null && !demandType.isEmpty()) payload.put("demandType", demandType);
+        if (assessmentNumber != null && !assessmentNumber.isEmpty()) payload.put("assessmentNumber", assessmentNumber);
+        if (targetRecordIds != null && !targetRecordIds.isEmpty()) {
+            payload.put("targetRecordIds", new JSONArray(targetRecordIds));
+        }
         JSONObject ch = new JSONObject();
         if (changes != null) {
             for (Map.Entry<String, String> e : changes.entrySet()) {
