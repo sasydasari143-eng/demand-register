@@ -50,6 +50,14 @@ public class DemandPaymentLogicTest {
         JSONObject c = new JSONObject();
         c.put("అసెస్‌మెంట్ నంబర్", "3099");
         assertEquals("3099", DemandPaymentLogic.assessmentNumber(c));
+
+        JSONObject d = new JSONObject();
+        d.put("ASMTNo", "2261.0");
+        assertEquals("2261", DemandPaymentLogic.assessmentNumber(d));
+        assertEquals("2210", DemandPaymentLogic.cleanWholeNumber("2210.0"));
+        assertEquals("2210", DemandPaymentLogic.cleanWholeNumber("2210.00"));
+        assertEquals("13-39/1/A", DemandPaymentLogic.cleanWholeNumber("13-39/1/A"));
+        assertEquals("10.5", DemandPaymentLogic.cleanWholeNumber("10.5"));
     }
 
     @Test
