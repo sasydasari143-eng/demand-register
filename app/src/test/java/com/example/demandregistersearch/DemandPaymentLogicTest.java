@@ -154,6 +154,17 @@ public class DemandPaymentLogicTest {
         assertEquals("1002", allPaid.items.get(0).assessmentNo);
         assertEquals("Online · Offline", allPaid.items.get(0).demandBadge);
         assertEquals(350.0, allPaid.totalAmount, 0.001);
+        // Separate Online / Offline / Total breakdown preserves each record's own amount
+        assertEquals(1, allPaid.onlineRecordCount);
+        assertEquals(350.0, allPaid.onlineTotalAmount, 0.001);
+        assertEquals(2, allPaid.offlineRecordCount);
+        assertEquals(950.0, allPaid.offlineTotalAmount, 0.001); // offline1(600) + offline2(350)
+        assertEquals(3, allPaid.combinedRecordCount);
+        assertEquals(1300.0, allPaid.combinedTotalAmount, 0.001);
+        assertTrue(allPaid.items.get(0).hasOnlineAmount);
+        assertEquals(350.0, allPaid.items.get(0).onlineAmount, 0.001);
+        assertTrue(allPaid.items.get(0).hasOfflineAmount);
+        assertEquals(950.0, allPaid.items.get(0).offlineAmount, 0.001);
 
         DemandPaymentLogic.ReportSlice allUnpaid = DemandPaymentLogic.filterDemandReport(
                 snapshot, false, DemandPaymentLogic.FILTER_ALL);

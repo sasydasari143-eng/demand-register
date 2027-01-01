@@ -6066,7 +6066,28 @@ public class MainActivity extends Activity {
                 card.addView(label("పేరు: " + (owner.isEmpty() ? "—" : owner), 14, Color.rgb(35, 45, 40), false));
                 card.addView(label("అరియర్స్: " + formatMoney(item.arrears) + "  +  ప్రస్తుత డిమాండ్: " + formatMoney(item.currentDemand),
                         13, Color.rgb(70, 85, 76), false));
-                if (paidReport) {
+                if (item.hasOnlineAmount || item.hasOfflineAmount) {
+                    LinearLayout amtRow = new LinearLayout(MainActivity.this);
+                    amtRow.setOrientation(LinearLayout.HORIZONTAL);
+                    amtRow.setPadding(0, dp(3), 0, dp(2));
+                    if (item.hasOnlineAmount) {
+                        TextView onPill = label("Online: " + formatMoney(item.onlineAmount),
+                                12, Color.rgb(30, 58, 138), true);
+                        onPill.setBackground(shape(Color.rgb(219, 234, 254), dp(8), Color.rgb(147, 197, 253)));
+                        onPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+                        lp.rightMargin = dp(6);
+                        amtRow.addView(onPill, lp);
+                    }
+                    if (item.hasOfflineAmount) {
+                        TextView offPill = label("Offline: " + formatMoney(item.offlineAmount),
+                                12, Color.rgb(146, 64, 14), true);
+                        offPill.setBackground(shape(Color.rgb(254, 243, 199), dp(8), Color.rgb(252, 211, 77)));
+                        offPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+                        amtRow.addView(offPill);
+                    }
+                    card.addView(amtRow);
+                } else if (paidReport) {
                     card.addView(label("చెల్లించిన అమౌంట్ (Total Paid): " + formatMoney(item.totalAmount),
                             14, Color.rgb(24, 105, 76), true));
                 } else {
@@ -6118,9 +6139,16 @@ public class MainActivity extends Activity {
             adapter.notifyDataSetChanged();
 
             String modePrefix = DemandPaymentLogic.FILTER_ALL.equals(slice.filter) ? "Total (All)" : slice.filter;
-            String amountHeading = paidReport
-                    ? modePrefix + " Paid Amount (Arrears + Current): " + formatMoney(slice.totalAmount)
-                    : modePrefix + " Unpaid Amount (Arrears + Current): " + formatMoney(slice.totalAmount);
+            String amountHeading;
+            if (DemandPaymentLogic.FILTER_ALL.equals(slice.filter)) {
+                amountHeading = "Online (" + slice.onlineRecordCount + "): " + formatMoney(slice.onlineTotalAmount)
+                        + "  ·  Offline (" + slice.offlineRecordCount + "): " + formatMoney(slice.offlineTotalAmount)
+                        + "\nTotal (" + slice.combinedRecordCount + "): " + formatMoney(slice.combinedTotalAmount);
+            } else {
+                amountHeading = paidReport
+                        ? modePrefix + " Paid Amount (Arrears + Current): " + formatMoney(slice.totalAmount)
+                        : modePrefix + " Unpaid Amount (Arrears + Current): " + formatMoney(slice.totalAmount);
+            }
             totalView.setText(amountHeading);
             String houseStandardNote = DemandPaymentLogic.FILTER_ALL.equals(slice.filter)
                     ? " · Online: ASMT · Offline: House No." : "";

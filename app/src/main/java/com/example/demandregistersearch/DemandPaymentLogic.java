@@ -109,9 +109,21 @@ final class DemandPaymentLogic {
         final double arrears;
         final double currentDemand;
         final double totalAmount;
+        final boolean hasOnlineAmount;
+        final double onlineAmount;
+        final boolean hasOfflineAmount;
+        final double offlineAmount;
 
         ReportItem(JSONObject record, String demandBadge, String serialNo, String houseNo,
                 String ownerName, String assessmentNo, double arrears, double currentDemand) {
+            this(record, demandBadge, serialNo, houseNo, ownerName, assessmentNo,
+                    arrears, currentDemand, false, 0, false, 0);
+        }
+
+        ReportItem(JSONObject record, String demandBadge, String serialNo, String houseNo,
+                String ownerName, String assessmentNo, double arrears, double currentDemand,
+                boolean hasOnlineAmount, double onlineAmount,
+                boolean hasOfflineAmount, double offlineAmount) {
             this.record = record;
             this.demandBadge = demandBadge;
             this.serialNo = serialNo == null ? "" : serialNo;
@@ -121,6 +133,10 @@ final class DemandPaymentLogic {
             this.arrears = arrears;
             this.currentDemand = currentDemand;
             this.totalAmount = Math.max(0, arrears + currentDemand);
+            this.hasOnlineAmount = hasOnlineAmount;
+            this.onlineAmount = onlineAmount;
+            this.hasOfflineAmount = hasOfflineAmount;
+            this.offlineAmount = offlineAmount;
         }
     }
 
@@ -130,14 +146,34 @@ final class DemandPaymentLogic {
         final double totalAmount;
         final ArrayList<ArrayList<JSONObject>> duplicates;
         final ArrayList<JSONObject> rawRows;
+        final int onlineRecordCount;
+        final double onlineTotalAmount;
+        final int offlineRecordCount;
+        final double offlineTotalAmount;
+        final int combinedRecordCount;
+        final double combinedTotalAmount;
 
         ReportSlice(String filter, ArrayList<ReportItem> items, double totalAmount,
                 ArrayList<ArrayList<JSONObject>> duplicates, ArrayList<JSONObject> rawRows) {
+            this(filter, items, totalAmount, duplicates, rawRows, 0, 0, 0, 0, 0, totalAmount);
+        }
+
+        ReportSlice(String filter, ArrayList<ReportItem> items, double totalAmount,
+                ArrayList<ArrayList<JSONObject>> duplicates, ArrayList<JSONObject> rawRows,
+                int onlineRecordCount, double onlineTotalAmount,
+                int offlineRecordCount, double offlineTotalAmount,
+                int combinedRecordCount, double combinedTotalAmount) {
             this.filter = filter;
             this.items = items;
             this.totalAmount = totalAmount;
             this.duplicates = duplicates;
             this.rawRows = rawRows;
+            this.onlineRecordCount = onlineRecordCount;
+            this.onlineTotalAmount = onlineTotalAmount;
+            this.offlineRecordCount = offlineRecordCount;
+            this.offlineTotalAmount = offlineTotalAmount;
+            this.combinedRecordCount = combinedRecordCount;
+            this.combinedTotalAmount = combinedTotalAmount;
         }
     }
 
@@ -629,6 +665,8 @@ final class DemandPaymentLogic {
         LinkedHashMap<String, ExtractedRow> primaryByKey = new LinkedHashMap<>();
         LinkedHashMap<String, LinkedHashSet<String>> badgesByKey = new LinkedHashMap<>();
         LinkedHashMap<String, String> assessmentByKey = new LinkedHashMap<>();
+        LinkedHashMap<String, ArrayList<ExtractedRow>> onlineRowsByKey = new LinkedHashMap<>();
+        LinkedHashMap<String, ArrayList<ExtractedRow>> offlineRowsByKey = new LinkedHashMap<>();
         HashMap<String, ArrayList<String>> onlineKeysByHouseInSlice = new HashMap<>();
         Set<String> onlinePaidHouses = new HashSet<>();
         ArrayList<ExtractedRow> filteredExtracted = new ArrayList<>();
@@ -658,12 +696,11 @@ final class DemandPaymentLogic {
             } else {
                 badgesByKey.get(key).add(FILTER_ONLINE);
             }
+            onlineRowsByKey.computeIfAbsent(key, k -> new ArrayList<>()).add(row);
         }
 
         // 2) Process Offline records — House Number is the standard!
-        //    If the same house is already represented in this slice by an Online record, link as "Online · Offline"
-        //    without double-counting. If this is the Paid slice and an Online row lacks ASMTNo, fill it from
-        //    a same-house Offline row even if legacy Offline hasn't been synced yet.
+        //    Keep every Offline record's own amount separately (never overwrite Online amount).
         for (ExtractedRow row : offlineRows) {
             ArrayList<String> matchingOnlineKeys = row.houseNorm.isEmpty()
                     ? null : onlineKeysByHouseInSlice.get(row.houseNorm);
@@ -682,18 +719,19 @@ final class DemandPaymentLogic {
             filteredRaw.add(row.record);
 
             if (matchingOnlineKeys != null && !matchingOnlineKeys.isEmpty()) {
-                // Attach Offline badge to matching Online assessment(s) without double counting
                 boolean matchedSpecific = false;
                 if (!row.assessmentNorm.isEmpty()) {
                     String exactKey = "online:asmt:" + row.assessmentNorm;
                     if (badgesByKey.containsKey(exactKey)) {
                         badgesByKey.get(exactKey).add(FILTER_OFFLINE);
+                        offlineRowsByKey.computeIfAbsent(exactKey, k -> new ArrayList<>()).add(row);
                         matchedSpecific = true;
                     }
                 }
                 if (!matchedSpecific) {
                     for (String k : matchingOnlineKeys) {
                         badgesByKey.get(k).add(FILTER_OFFLINE);
+                        offlineRowsByKey.computeIfAbsent(k, x -> new ArrayList<>()).add(row);
                         if (assessmentByKey.get(k).isEmpty() && !row.assessment.isEmpty()) {
                             assessmentByKey.put(k, row.assessment);
                         }
@@ -722,21 +760,59 @@ final class DemandPaymentLogic {
                     assessmentByKey.put(key, row.assessment);
                 }
             }
+            offlineRowsByKey.computeIfAbsent(key, k -> new ArrayList<>()).add(row);
+        }
+
+        // Exact unique-record totals preserving each Online & Offline record's own amount (no double counting)
+        Set<String> seenOnlineIds = new HashSet<>();
+        Set<String> seenOfflineIds = new HashSet<>();
+        double onlineTotal = 0;
+        double offlineTotal = 0;
+        for (ArrayList<ExtractedRow> list : onlineRowsByKey.values()) {
+            for (ExtractedRow r : list) {
+                String id = sourceIdentity(r.record, r.index);
+                if (seenOnlineIds.add(id)) {
+                    onlineTotal += Math.max(0, r.arrears + r.currentDemand);
+                }
+            }
+        }
+        for (ArrayList<ExtractedRow> list : offlineRowsByKey.values()) {
+            for (ExtractedRow r : list) {
+                String id = sourceIdentity(r.record, r.index);
+                if (seenOfflineIds.add(id)) {
+                    offlineTotal += Math.max(0, r.arrears + r.currentDemand);
+                }
+            }
         }
 
         ArrayList<ReportItem> items = new ArrayList<>(primaryByKey.size());
         double grandTotal = 0;
         for (Map.Entry<String, ExtractedRow> entry : primaryByKey.entrySet()) {
+            String key = entry.getKey();
             ExtractedRow row = entry.getValue();
-            String badge = joinBadges(badgesByKey.get(entry.getKey()));
-            String asmt = assessmentByKey.get(entry.getKey());
+            String badge = joinBadges(badgesByKey.get(key));
+            String asmt = assessmentByKey.get(key);
+            ArrayList<ExtractedRow> onList = onlineRowsByKey.get(key);
+            ArrayList<ExtractedRow> offList = offlineRowsByKey.get(key);
+            boolean hasOn = onList != null && !onList.isEmpty();
+            boolean hasOff = offList != null && !offList.isEmpty();
+            double onAmt = 0;
+            if (hasOn) {
+                for (ExtractedRow r : onList) onAmt += Math.max(0, r.arrears + r.currentDemand);
+            }
+            double offAmt = 0;
+            if (hasOff) {
+                for (ExtractedRow r : offList) offAmt += Math.max(0, r.arrears + r.currentDemand);
+            }
             ReportItem item = new ReportItem(row.record, badge, row.serial, row.houseRaw,
-                    row.owner, asmt, row.arrears, row.currentDemand);
+                    row.owner, asmt, row.arrears, row.currentDemand, hasOn, onAmt, hasOff, offAmt);
             items.add(item);
             grandTotal += item.totalAmount;
         }
         ArrayList<ArrayList<JSONObject>> duplicates = findDuplicates(filteredExtracted);
-        return new ReportSlice(FILTER_ALL, items, grandTotal, duplicates, filteredRaw);
+        return new ReportSlice(FILTER_ALL, items, grandTotal, duplicates, filteredRaw,
+                seenOnlineIds.size(), onlineTotal, seenOfflineIds.size(), offlineTotal,
+                seenOnlineIds.size() + seenOfflineIds.size(), onlineTotal + offlineTotal);
     }
 
     private static ReportSlice buildSingleDemandSlice(List<ExtractedRow> scopedRows,
@@ -759,13 +835,21 @@ final class DemandPaymentLogic {
         ArrayList<ReportItem> items = new ArrayList<>(unique.size());
         double grandTotal = 0;
         for (ExtractedRow row : unique.values()) {
+            double rowAmt = Math.max(0, row.arrears + row.currentDemand);
             ReportItem item = new ReportItem(row.record, filter, row.serial, row.houseRaw,
-                    row.owner, row.assessment, row.arrears, row.currentDemand);
+                    row.owner, row.assessment, row.arrears, row.currentDemand,
+                    onlineSide, onlineSide ? rowAmt : 0,
+                    !onlineSide, !onlineSide ? rowAmt : 0);
             items.add(item);
             grandTotal += item.totalAmount;
         }
         ArrayList<ArrayList<JSONObject>> duplicates = findDuplicates(filteredExtracted);
-        return new ReportSlice(filter, items, grandTotal, duplicates, filteredRaw);
+        int onCount = onlineSide ? items.size() : 0;
+        double onTotal = onlineSide ? grandTotal : 0;
+        int offCount = onlineSide ? 0 : items.size();
+        double offTotal = onlineSide ? 0 : grandTotal;
+        return new ReportSlice(filter, items, grandTotal, duplicates, filteredRaw,
+                onCount, onTotal, offCount, offTotal, items.size(), grandTotal);
     }
 
     private static String onlineRecordIdentity(ExtractedRow row) {
