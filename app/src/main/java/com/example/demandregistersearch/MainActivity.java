@@ -3159,6 +3159,46 @@ public class MainActivity extends Activity {
         return report;
     }
 
+    private ReportData makeDemandSliceExport(String title, DemandPaymentLogic.ReportSlice slice, boolean paidReport) {
+        ReportData report = new ReportData(title, "Serial No.", "House No.", "Assessment No.",
+                "Owner Name", "Demand Type", "Arrears", "Current Demand",
+                "Online Amount", "Offline Amount",
+                paidReport ? "Paid Amount (Total)" : "Unpaid Amount (Total)");
+        report.spreadsheetPdf = true;
+        if (slice != null) {
+            for (DemandPaymentLogic.ReportItem item : slice.items) {
+                double combinedRow = (item.hasOnlineAmount || item.hasOfflineAmount)
+                        ? ((item.hasOnlineAmount ? item.onlineAmount : 0) + (item.hasOfflineAmount ? item.offlineAmount : 0))
+                        : item.totalAmount;
+                report.add(
+                        item.serialNo.isEmpty() ? "—" : item.serialNo,
+                        item.houseNo.isEmpty() ? "—" : item.houseNo,
+                        item.assessmentNo.isEmpty() ? "—" : item.assessmentNo,
+                        item.ownerName.isEmpty() ? "—" : item.ownerName,
+                        item.demandBadge,
+                        formatMoney(item.arrears),
+                        formatMoney(item.currentDemand),
+                        item.hasOnlineAmount ? formatMoney(item.onlineAmount) : "—",
+                        item.hasOfflineAmount ? formatMoney(item.offlineAmount) : "—",
+                        formatMoney(combinedRow));
+            }
+            if (!slice.items.isEmpty()) {
+                report.add(
+                        "",
+                        "TOTAL",
+                        "Online: " + slice.onlineRecordCount,
+                        "Offline: " + slice.offlineRecordCount,
+                        "Total: " + slice.combinedRecordCount,
+                        "",
+                        "",
+                        formatMoney(slice.onlineTotalAmount),
+                        formatMoney(slice.offlineTotalAmount),
+                        formatMoney(slice.combinedTotalAmount));
+            }
+        }
+        return report;
+    }
+
     private LinearLayout duplicateReportContent(ListView list, String demandType, boolean paidReport,
             List<ArrayList<JSONObject>> groups) {
         ArrayList<JSONObject> records = new ArrayList<>();
@@ -5996,14 +6036,8 @@ public class MainActivity extends Activity {
             page.addView(noticeView);
         }
 
-        page.addView(exportButtons(() -> {
-            DemandPaymentLogic.ReportSlice slice = currentSlice[0];
-            ArrayList<JSONObject> records = new ArrayList<>();
-            if (slice != null) {
-                for (DemandPaymentLogic.ReportItem item : slice.items) records.add(item.record);
-            }
-            return makeDemandExport(activeFilter[0] + (paidReport ? " Paid List" : " Unpaid List"), records, paidReport);
-        }));
+        page.addView(exportButtons(() -> makeDemandSliceExport(
+                activeFilter[0] + (paidReport ? " Paid List" : " Unpaid List"), currentSlice[0], paidReport)));
 
         LinearLayout summaryBox = new LinearLayout(this);
         summaryBox.setOrientation(LinearLayout.VERTICAL);
@@ -6087,12 +6121,16 @@ public class MainActivity extends Activity {
                         amtRow.addView(offPill);
                     }
                     card.addView(amtRow);
-                } else if (paidReport) {
-                    card.addView(label("చెల్లించిన అమౌంట్ (Total Paid): " + formatMoney(item.totalAmount),
-                            14, Color.rgb(24, 105, 76), true));
+                }
+                double cardTotal = (item.hasOnlineAmount || item.hasOfflineAmount)
+                        ? ((item.hasOnlineAmount ? item.onlineAmount : 0) + (item.hasOfflineAmount ? item.offlineAmount : 0))
+                        : item.totalAmount;
+                if (paidReport) {
+                    card.addView(label("చెల్లించిన అమౌంట్ (Total Paid): " + formatMoney(cardTotal),
+                            13, Color.rgb(24, 105, 76), true));
                 } else {
-                    card.addView(label("అన్పెయిడ్ అమౌంట్ (Total Unpaid): " + formatMoney(item.totalAmount),
-                            14, Color.rgb(160, 45, 45), true));
+                    card.addView(label("అన్‌పెయిడ్ అమౌంట్ (Total Unpaid): " + formatMoney(cardTotal),
+                            13, Color.rgb(160, 45, 45), true));
                 }
                 LinearLayout footerRow = new LinearLayout(MainActivity.this);
                 footerRow.setOrientation(LinearLayout.HORIZONTAL);
